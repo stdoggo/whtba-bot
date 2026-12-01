@@ -2,6 +2,7 @@ import { Message } from 'discord.js';
 import { getServerSettings } from '../queries/get-server-settings';
 import { MediaHelperSettings, defaultMediaHelperSettings, mediaHelperSettings, mediaEnabledInChannel, messageLinksEnabled } from './settings';
 import { MessageLink, MessagePreview, resolveMessagePreviews } from './message-links';
+import { suppressOriginalEmbeds } from './suppress';
 import { findMediaLinks, MediaLink, proxyEmbedLine } from './sites';
 import { isReactionChannelAllowed } from '../settings/reaction-channels';
 import { ServerSettings } from '../settings/configure';
@@ -47,6 +48,8 @@ export const handleAutomaticMedia = async (
 	});
 	// Message link previews have no original embed to replace and get no votes.
 	if (!links.length) return true;
+	// Hide the original preview right away; reactions below can take a few seconds.
+	await suppressOriginalEmbeds(message);
 	// Only converted replies receive WHTBA's own reactions, never ordinary bot messages.
 	if (onFixedReply && serverSettings?.reactToBots === true &&
 		isReactionChannelAllowed(serverSettings, message.channelId)) {
@@ -54,11 +57,6 @@ export const handleAutomaticMedia = async (
 		catch (error) {
 			console.error('Failed to add reactions to converted reply:', error);
 		}
-	}
-	try { await message.suppressEmbeds(true); }
-	catch (error) {
-		console.warn('Cannot suppress original embed (Manage Messages needed):',
-			error instanceof Error ? error.message : error);
 	}
 	return true;
 };
