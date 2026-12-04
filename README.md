@@ -1,6 +1,6 @@
 # WHTBA Bot
 
-A self-hosted Discord bot for a single server: better social media previews, like/dislike reactions and message statistics. All data is kept in a local SQLite database.
+A self-hosted Discord bot for social media previews, like/dislike reactions and message statistics. All data is kept in a local SQLite database.
 
 ## Features
 
