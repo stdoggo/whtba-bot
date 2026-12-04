@@ -6,7 +6,7 @@ import { isReactionAuthorAllowed } from '../settings/bot-reactions';
 import { isValidEnvironment, processInitialReactions } from '../utils';
 import { RegisterMessageParams, registerMessage } from '../queries/register-message';
 import { breaksMediaOnlyRule } from '../settings/media-only';
-import { sleep } from '../shared/discord';
+import { waitForEmbeds } from '../shared/discord';
 
 // No /g flag: a global regex keeps lastIndex between .test() calls.
 const urlRegex = /(?:(?:https?|ftp|file):\/\/|www\.|ftp\.)(?:\([-A-Z0-9+&@#/%=~_|$?!:,.]*\)|[-A-Z0-9+&@#/%=~_|$?!:,.])*(?:\([-A-Z0-9+&@#/%=~_|$?!:,.]*\)|[A-Z0-9+&@#/%=~_|$])/im;
@@ -18,19 +18,6 @@ export const shouldWarnChannel = (channelId: string, now = Date.now()): boolean 
 	if (last !== undefined && now - last < WARNING_INTERVAL_MS) return false;
 	lastWarning.set(channelId, now);
 	return true;
-};
-
-const EMBED_WAIT_MS = 3000;
-const EMBED_POLL_MS = 250;
-
-// Discord adds link previews a moment after the message is created. discord.js updates
-// the cached message when that MESSAGE_UPDATE arrives, so waiting on the object is
-// enough; no extra API request is needed.
-export const waitForEmbeds = async (message: Message | PartialMessage, timeoutMs = EMBED_WAIT_MS): Promise<void> => {
-	const until = Date.now() + timeoutMs;
-	while (!message.embeds?.length && Date.now() < until) {
-		await sleep(EMBED_POLL_MS);
-	}
 };
 
 // Returns 'deleted' when the message was removed under the channel's media-only rule.

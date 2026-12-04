@@ -1,23 +1,19 @@
-import { DiscordAPIError, Message, PartialMessage } from 'discord.js';
-import { describeError, withRetry } from '../shared/discord';
+import { DiscordAPIError, Message } from 'discord.js';
+import { describeError, waitForEmbeds, withRetry } from '../shared/discord';
 
 // Hides the original link preview of a message whose link WHTBA converted.
 //
-// Discord stores the suppression even when the preview is generated after the
-// request, but that late preview still reaches clients in a separate update and stays
-// on screen until the app is reloaded (verified: the API reported the message as
-// suppressed with no embeds while the app showed the preview). The bot receives the
-// same update, so it suppresses once more; clients then get an update without the
-// preview as the last word.
+// Discord builds a link preview 1-4 s after the message is sent (measured with an
+// uncached X link). A suppression sent before that is stored, but the late preview
+// still reaches the Discord app and stays on screen until it is reloaded. So the
+// suppression waits until the preview has arrived; Discord then sends the app the
+// suppressed message last. Transient API errors are retried.
 
+const PREVIEW_WAIT_MS = 10000;
 const RETRY_DELAYS = [1000, 3000];
-const LATE_PREVIEW_WINDOW_MS = 60000;
-const MAX_RESUPPRESS = 2;
 
-interface Watch { expires: number; left: number; }
-const watched = new Map<string, Watch>();
-
-const requestSuppress = async (message: Message | PartialMessage): Promise<boolean> => {
+export const suppressOriginalEmbeds = async (message: Message, previewWaitMs = PREVIEW_WAIT_MS): Promise<boolean> => {
+	await waitForEmbeds(message, previewWaitMs);
 	try {
 		await withRetry(() => message.suppressEmbeds(true), RETRY_DELAYS);
 		return true;
@@ -28,26 +24,4 @@ const requestSuppress = async (message: Message | PartialMessage): Promise<boole
 		console.warn('Cannot suppress original embed of message ' + message.id + hint + ': ' + describeError(error));
 		return false;
 	}
-};
-
-export const suppressOriginalEmbeds = async (message: Message): Promise<boolean> => {
-	const now = Date.now();
-	for (const [id, watch] of watched) if (watch.expires <= now) watched.delete(id);
-	const ok = await requestSuppress(message);
-	if (ok) watched.set(message.id, { expires: now + LATE_PREVIEW_WINDOW_MS, left: MAX_RESUPPRESS });
-	return ok;
-};
-
-// Called for every message update. A converted message that gets previews again
-// (whatever its flags say) is suppressed once more.
-export const resuppressLatePreview = async (message: Message | PartialMessage, now = Date.now()): Promise<boolean> => {
-	const watch = watched.get(message.id);
-	if (!watch || !message.embeds?.length) return false;
-	if (watch.expires <= now || watch.left <= 0) {
-		watched.delete(message.id);
-		return false;
-	}
-	watch.left--;
-	console.log('Late link preview on message ' + message.id + '; suppressing again so it disappears for everyone.');
-	return requestSuppress(message);
 };

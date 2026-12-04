@@ -4,6 +4,19 @@ import { DiscordAPIError, GuildMember, PermissionFlagsBits, PermissionsBitField 
 
 export const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
 
+const EMBED_POLL_MS = 250;
+
+// Discord adds link previews a moment after the message is created. discord.js updates
+// the cached message when that MESSAGE_UPDATE arrives, so waiting on the object is
+// enough; no extra API request is needed. Resolves false if none arrived in time.
+export const waitForEmbeds = async (message: { embeds?: unknown[] | null }, timeoutMs = 3000): Promise<boolean> => {
+	const until = Date.now() + timeoutMs;
+	while (!message.embeds?.length && Date.now() < until) {
+		await sleep(EMBED_POLL_MS);
+	}
+	return Boolean(message.embeds?.length);
+};
+
 // Errors that retrying will not fix: unknown channel or message, missing access or permissions.
 const PERMANENT_ERROR_CODES = new Set([10003, 10008, 50001, 50013]);
 

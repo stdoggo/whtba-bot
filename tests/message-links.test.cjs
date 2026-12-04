@@ -108,7 +108,7 @@ test('resolving skips other servers, private threads the poster is not in, and m
 
 const settingsPrisma = mediaHelper => ({ serverSettings: { findFirst: async () => ({ settings: { mediaHelper } }) } });
 const sourceMessage = (content, actions) => ({
-  guildId: guild, channelId: C1, author: { bot: false }, content,
+  guildId: guild, channelId: C1, author: { bot: false }, content, embeds: [{}], // preview already arrived
   reply: async payload => { actions.push(['reply', payload]); return payload; },
   suppressEmbeds: async state => actions.push(['suppress', state]),
 });

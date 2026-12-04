@@ -97,9 +97,11 @@ export const handleAutomaticMedia = async (message: Message, prisma: any, option
 	});
 	// Message link previews have no original embed to replace and get no votes.
 	if (mediaLinks.length) {
-		// Hide the original preview right away; reactions below can take a few seconds.
-		await suppressOriginalEmbeds(message);
-		await reactToConvertedReply(reply, settings.server, message.channelId, options.onConvertedReply);
+		// The suppression waits for the original preview to arrive; reactions do not wait for it.
+		await Promise.all([
+			suppressOriginalEmbeds(message),
+			reactToConvertedReply(reply, settings.server, message.channelId, options.onConvertedReply),
+		]);
 	}
 	return { handled: true, previewReply: previews.length ? reply : undefined };
 };

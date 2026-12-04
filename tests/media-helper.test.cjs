@@ -76,7 +76,7 @@ test('automatic links reply without ping, without file uploads/buttons, then sup
   const actions = [];
   const message = {
     guildId: '123456789012345678', channelId: '123456789012345679', author: { bot: false },
-    content: 'https://x.com/u/status/123',
+    content: 'https://x.com/u/status/123', embeds: [{}], // Discord's preview has arrived
     reply: async payload => actions.push(['reply',payload]),
     suppressEmbeds: async state => actions.push(['suppress',state])
   };
@@ -118,7 +118,7 @@ test('converted WHTBA reply receives reactions only with react-to-bots enabled i
   const seen = [];
   const create = (channelId) => ({
     guildId: '123456789012345677', channelId, author: { bot: false },
-    content: 'https://x.com/test/status/123',
+    content: 'https://x.com/test/status/123', embeds: [{}],
     reply: async () => ({ id: '123456789012345676', channelId }),
     suppressEmbeds: async () => {}
   });

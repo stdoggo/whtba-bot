@@ -2,10 +2,10 @@ const assert = require('node:assert/strict');
 const { test } = require('node:test');
 require('ts-node/register/transpile-only');
 const { DiscordAPIError } = require('discord.js');
-const { suppressOriginalEmbeds, resuppressLatePreview } = require('../src/media/suppress');
+const { suppressOriginalEmbeds } = require('../src/media/suppress');
 
 const fakeMessage = (failures = []) => {
-  const message = { id: '1000', calls: 0, suppressEmbeds: async () => {
+  const message = { id: '1000', embeds: [{}], calls: 0, suppressEmbeds: async () => {
     const failure = failures[message.calls++];
     if (failure) throw failure;
     return message;
@@ -40,34 +40,20 @@ test('missing permission is not retried and is logged clearly', async () => {
   assert.match(warnings[0], /Manage Messages/);
 });
 
-// Discord stores the message as suppressed, but a preview that is generated after the
-// suppress request still reaches clients in a later update and stays on screen. The
-// bot sees that update too; suppressing again sends clients an update without it.
-test('a preview that arrives after suppression is suppressed again', async () => {
-  const message = { id: '2000', calls: 0, suppressEmbeds: async () => { message.calls++; } };
-  assert.equal(await suppressOriginalEmbeds(message), true);
-  const late = { id: '2000', flags: { has: () => true }, embeds: [{}], suppressEmbeds: message.suppressEmbeds };
-  const { result } = await quiet(() => resuppressLatePreview(late));
-  assert.equal(result, true);
-  assert.equal(message.calls, 2);
-  // The bot's own suppression comes back as an update without previews: nothing to do.
-  assert.equal(await resuppressLatePreview({ ...late, embeds: [] }), false);
-  assert.equal(message.calls, 2);
+// Discord stores a suppression made before the preview exists, but the preview that is
+// generated later still reaches the app and stays on screen. So the bot suppresses only
+// after the preview has arrived.
+test('waits for the preview to arrive before suppressing', async () => {
+  const message = { id: '2000', embeds: [], seen: null, suppressEmbeds: async () => { message.seen = message.embeds.length; } };
+  setTimeout(() => { message.embeds = [{}]; }, 400);
+  const started = Date.now();
+  assert.equal(await suppressOriginalEmbeds(message, 5000), true);
+  assert.equal(message.seen, 1, 'suppressed only once the preview was there');
+  assert.ok(Date.now() - started < 2000, 'does not wait longer than needed');
 });
 
-test('only converted messages are re-suppressed, a few times, for a short while', async () => {
-  const other = { id: '3000', flags: { has: () => true }, embeds: [{}], calls: 0, suppressEmbeds: async () => { other.calls++; } };
-  assert.equal(await resuppressLatePreview(other), false, 'not converted by the bot');
-  assert.equal(other.calls, 0);
-
-  await suppressOriginalEmbeds(other);
-  await quiet(async () => {
-    for (let i = 0; i < 5; i++) await resuppressLatePreview(other);
-  });
-  assert.equal(other.calls, 1 + 2, 'at most two extra requests');
-
-  const old = { id: '4000', flags: { has: () => true }, embeds: [{}], calls: 0, suppressEmbeds: async () => { old.calls++; } };
-  await suppressOriginalEmbeds(old);
-  assert.equal(await resuppressLatePreview(old, Date.now() + 10 * 60 * 1000), false, 'window expired');
-  assert.equal(old.calls, 1);
+test('suppresses anyway when no preview arrives in time', async () => {
+  const message = { id: '3000', embeds: [], seen: null, suppressEmbeds: async () => { message.seen = message.embeds.length; } };
+  assert.equal(await suppressOriginalEmbeds(message, 300), true);
+  assert.equal(message.seen, 0);
 });
