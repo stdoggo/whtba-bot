@@ -6,6 +6,7 @@ import { processInitialReactions } from './utils';
 import { registerMessage } from './queries/register-message';
 import { findMediaLinks } from './media/sites';
 import { handleAutomaticMedia } from './media/automatic';
+import { resuppressLatePreview } from './media/suppress';
 import { findMessageLinks } from './media/message-links';
 import { processLoad } from './handlers/load';
 import { processCommand } from './handlers/command';
@@ -105,6 +106,12 @@ discordClient.on(Events.MessageCreate, (message: any) => {
 		return;
 	}
 	void processMessage(discordClient, message, prismaClient).catch(error => console.error('Message handler:', error));
+});
+
+// A link preview generated after the suppression still reaches clients; hide it again.
+discordClient.on(Events.MessageUpdate, (_old, updated) => {
+	if (updated.guildId !== allowedGuildId) return;
+	resuppressLatePreview(updated).catch(error => console.error('Late preview suppress:', error));
 });
 
 discordClient.on(Events.MessageDelete, message => {
