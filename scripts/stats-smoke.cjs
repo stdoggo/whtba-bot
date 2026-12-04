@@ -179,6 +179,23 @@ const add = (channel, message) => {
   await store.prepareStatsDatabase(prisma);
   await summaryMatchesLog('after rebuild');
 
+  // The leaderboard lists exactly 20 members per page, like top-days: no extra
+  // "your rank" line for a caller outside the page.
+  process.env.DISCORD_GUILD_ID ??= '123456789012345678';
+  const stats = require('../src/commands/stats');
+  const extra = [];
+  for (let author = 0; author < 25; author++) {
+    for (let i = 0; i <= 25 - author; i++) extra.push(makeMessage(general, '2025-05-05T12:00:00Z', String(700 + author)));
+  }
+  await store.insertMessages(prisma, extra.map(m => ({ id: m.id, channelId: general.id, authorId: m.author.id, isBot: false, syncId: general.id })));
+  const leaderGuild = { name: 'G', createdTimestamp: 0, channels: { cache: new Collection() }, members: { cache: new Collection(), fetch: async () => { throw new Error('no'); } } };
+  let view;
+  await stats.processStatsComponent({ customId: 'whtba:pg:u:0:all:0:0:724:first', guild: leaderGuild, user: { id: '724' },
+    deferUpdate: async () => {}, editReply: async v => { view = v; } });
+  const description = view.embeds[0].toJSON().description;
+  assert.ok(!description.includes('Sen:'), 'no extra caller line');
+  assert.equal(description.split('\n').filter(line => line.includes('<@')).length, 20, 'exactly 20 rows');
+
   await service.shutdown();
   console.log('Stats smoke test OK: history scan, threads, live, delete, catch-up, rankings, top days.');
 })().catch(err => { console.error(err); process.exitCode = 1; }).finally(async () => prisma.$disconnect());

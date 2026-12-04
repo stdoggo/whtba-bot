@@ -115,3 +115,11 @@ test('ping replies publicly to everyone with the latency as inactive voters', as
   await groups.ping.run({ ws: { ping: 87 } }, { createdTimestamp: Date.now(), editReply: async payload => { reply = payload; } });
   assert.equal(reply.content, 'size oy verenlerden **87** kişi inaktif');
 });
+
+test('the chart note appears only when the chart leaves items out', () => {
+  const { chartNotes } = require('../src/commands/stats');
+  assert.deepEqual(chartNotes(3, 3, 'kanalı', false), []);
+  assert.deepEqual(chartNotes(20, 20, 'kişiyi', true), ['Bot mesajları dahil']);
+  assert.deepEqual(chartNotes(45, 20, 'kişiyi', false), ['Grafik ilk 20 kişiyi gösterir']);
+  assert.deepEqual(chartNotes(45, 20, 'günü', true), ['Grafik ilk 20 günü gösterir', 'Bot mesajları dahil']);
+});

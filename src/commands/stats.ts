@@ -362,6 +362,13 @@ interface ListPage {
 	chartUnit: string;
 }
 
+// Small notes in the chart's corner. "Grafik ilk 20 … gösterir" only when the list is
+// longer than the chart; otherwise the chart already shows everything.
+export const chartNotes = (totalItems: number, shown: number, unit: string, includeBots: boolean): string[] => [
+	...(totalItems > shown ? ['Grafik ilk ' + shown + ' ' + unit + ' gösterir'] : []),
+	...botsChartNotes(includeBots),
+];
+
 const renderList = async (state: ListState, list: ListPage) => {
 	const embed = new EmbedBuilder().setColor(ACCENT_COLOR).setTitle(list.title);
 	if (!list.total) {
@@ -374,7 +381,7 @@ const renderList = async (state: ListState, list: ListPage) => {
 	embed.setDescription(list.header + await botsLine(list.filter) + '\n\n' + lines.join('\n'))
 		.setImage('attachment://stats.png')
 		.setFooter({ text: 'Sayfa ' + (current.page + 1) + '/' + pages + ' · ' + await footerText() });
-	const notes = ['Grafik ilk ' + list.chartCount + ' ' + list.chartUnit + ' gösterir', ...botsChartNotes(state.includeBots)];
+	const notes = chartNotes(list.total, list.chartCount, list.chartUnit, state.includeBots);
 	return { embeds: [embed], files: [chartFile(await list.chart(notes))], components: pages > 1 ? [pageButtons(current, pages)] : [] };
 };
 
@@ -428,10 +435,9 @@ const buildUsersView = async (guild: Guild, state: ListState) => {
 	const base = { channelId: state.channelId, includeBots: state.includeBots };
 	const range = await rangeFromToken(state.range, guild, base);
 	const filter = filterFor(range, base);
-	const [total, authors, own, top] = await Promise.all([
+	const [total, authors, top] = await Promise.all([
 		countMessages(prismaClient, filter),
 		countAuthors(prismaClient, filter),
-		authorRank(prismaClient, filter, state.ownerId),
 		topAuthors(prismaClient, filter, CHART_LIMIT),
 	]);
 	const channel = state.channelId ? guild.channels.cache.get(state.channelId) : null;
@@ -444,12 +450,8 @@ const buildUsersView = async (guild: Guild, state: ListState) => {
 		total: authors,
 		lines: async offset => {
 			const page = offset ? await topAuthors(prismaClient, filter, PER_PAGE, offset) : top.slice(0, PER_PAGE);
-			const lines = page.map((item, index) => rankPrefix(offset + index + 1, authors) + ' <@' + item.id + '> — **' +
+			return page.map((item, index) => rankPrefix(offset + index + 1, authors) + ' <@' + item.id + '> — **' +
 				formatNumber(item.count) + '** mesaj (' + percent(item.count, total) + ')');
-			if (own.rank && !page.some(item => item.id === state.ownerId)) {
-				lines.push('…\n**Sen:** ' + own.rank + '. sıra — <@' + state.ownerId + '> — **' + formatNumber(own.count) + '** mesaj');
-			}
-			return lines;
 		},
 		chart: async notes => {
 			const names = await resolveNames(guild, top.map(item => item.id));
