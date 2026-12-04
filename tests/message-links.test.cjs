@@ -118,8 +118,8 @@ test('a message link replies with the link and its preview, without ping, suppre
   const actions = [];
   const messageLinks = findMessageLinks(link(C1, M1), guild);
   let voted = false;
-  const handled = await handleAutomaticMedia(sourceMessage(link(C1, M1), actions), settingsPrisma({ enabled: true }), [],
-    async () => { voted = true; }, { messageLinks, resolvePreviews: fakePreviews });
+  const { handled } = await handleAutomaticMedia(sourceMessage(link(C1, M1), actions), settingsPrisma({ enabled: true }),
+    { mediaLinks: [], onConvertedReply: async () => { voted = true; }, messageLinks, resolvePreviews: fakePreviews });
   assert.equal(handled, true);
   assert.deepEqual(actions.map(action => action[0]), ['reply']);
   assert.equal(actions[0][1].content, link(C1, M1));
@@ -131,8 +131,8 @@ test('a message link replies with the link and its preview, without ping, suppre
 test('media links and message links share one reply; media lines come first', async () => {
   const actions = [];
   const content = 'https://x.com/u/status/123 ' + link(C1, M1);
-  const handled = await handleAutomaticMedia(sourceMessage(content, actions), settingsPrisma({ enabled: true }), undefined,
-    undefined, { messageLinks: findMessageLinks(content, guild), resolvePreviews: fakePreviews });
+  const { handled } = await handleAutomaticMedia(sourceMessage(content, actions), settingsPrisma({ enabled: true }),
+    { messageLinks: findMessageLinks(content, guild), resolvePreviews: fakePreviews });
   assert.equal(handled, true);
   assert.deepEqual(actions.map(action => action[0]), ['reply', 'suppress']);
   assert.equal(actions[0][1].content, '[`twitter-123`](https://fxtwitter.com/u/status/123)\n\n' + link(C1, M1));
@@ -142,8 +142,8 @@ test('message link previews follow the /embed preview switches and channel list'
   const messageLinks = findMessageLinks(link(C1, M1), guild);
   const run = async mediaHelper => {
     const actions = [];
-    const handled = await handleAutomaticMedia(sourceMessage(link(C1, M1), actions), settingsPrisma(mediaHelper), [],
-      undefined, { messageLinks, resolvePreviews: fakePreviews });
+    const { handled } = await handleAutomaticMedia(sourceMessage(link(C1, M1), actions), settingsPrisma(mediaHelper),
+      { mediaLinks: [], messageLinks, resolvePreviews: fakePreviews });
     return { handled, replies: actions.length };
   };
   assert.deepEqual(await run({ enabled: false }), { handled: false, replies: 0 });
@@ -152,8 +152,8 @@ test('message link previews follow the /embed preview switches and channel list'
   assert.deepEqual(await run({ enabled: true, allowedChannelIds: [C1] }), { handled: true, replies: 1 });
   // Nothing previewable (e.g. private channel) means no reply at all.
   const actions = [];
-  assert.equal(await handleAutomaticMedia(sourceMessage(link(C1, M1), actions), settingsPrisma({ enabled: true }), [],
-    undefined, { messageLinks, resolvePreviews: async () => [] }), false);
+  assert.equal((await handleAutomaticMedia(sourceMessage(link(C1, M1), actions), settingsPrisma({ enabled: true }),
+    { mediaLinks: [], messageLinks, resolvePreviews: async () => [] })).handled, false);
   assert.equal(actions.length, 0);
 });
 
@@ -178,7 +178,8 @@ test('videos are named in the preview without a link; the reply holds only the m
   assert.equal(onlyVideo.description, '🎞️ Niche\\_or\\_larp\\_meme.webm');
 
   const actions = [];
-  await handleAutomaticMedia(sourceMessage(link(C1, M1), actions), settingsPrisma({ enabled: true }), [], undefined, {
+  await handleAutomaticMedia(sourceMessage(link(C1, M1), actions), settingsPrisma({ enabled: true }), {
+    mediaLinks: [],
     messageLinks: findMessageLinks(link(C1, M1), guild),
     resolvePreviews: async (_m, links) => links.map(item => ({ link: item, embed: buildMessagePreview(fakeMessage({ attachments }), item) })),
   });
@@ -194,7 +195,7 @@ test('no preview in media-only channels when the message will be deleted', async
   const run = async (textForbidden, attachments = new Collection()) => {
     const actions = [];
     const message = { ...sourceMessage(link(C1, M1), actions), attachments };
-    const handled = await handleAutomaticMedia(message, prisma(textForbidden), [], undefined, { messageLinks, resolvePreviews: fakePreviews });
+    const { handled } = await handleAutomaticMedia(message, prisma(textForbidden), { mediaLinks: [], messageLinks, resolvePreviews: fakePreviews });
     return { handled, replies: actions.length };
   };
   assert.deepEqual(await run(true), { handled: false, replies: 0 });
@@ -209,8 +210,8 @@ test('a media-only channel still gets the preview when another link may keep the
     channelSettings: { findFirst: async () => ({ settings: { isTextForbidden: true } }) },
   };
   const actions = [];
-  const handled = await handleAutomaticMedia({ ...sourceMessage(content, actions), attachments: new Collection() }, prisma, [], undefined,
-    { messageLinks: findMessageLinks(content, guild), resolvePreviews: fakePreviews });
+  const { handled } = await handleAutomaticMedia({ ...sourceMessage(content, actions), attachments: new Collection() }, prisma,
+    { mediaLinks: [], messageLinks: findMessageLinks(content, guild), resolvePreviews: fakePreviews });
   assert.equal(handled, true);
   assert.equal(actions.length, 1);
 });

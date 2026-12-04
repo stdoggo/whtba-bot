@@ -6,76 +6,100 @@ import { MessageLink, MessagePreview, hasOtherLinks, resolveMessagePreviews } fr
 import { suppressOriginalEmbeds } from './suppress';
 import { findMediaLinks, MediaLink, proxyEmbedLine } from './sites';
 import { isReactionChannelAllowed } from '../settings/reaction-channels';
+import { breaksMediaOnlyRule } from '../settings/media-only';
 import { ServerSettings } from '../settings/configure';
 
-// Do not download or re-encode media. Discord unfurls the third-party URLs.
+// Replies to social media links with converted links and to Discord message links with
+// quote previews, in one reply. Media is never downloaded or re-encoded: Discord
+// unfurls the third-party URLs.
+
 export type FixedMediaReplyHandler = (reply: Message, settings: ServerSettings) => Promise<void>;
 
 export interface AutomaticMediaOptions {
-	// Discord message links found in the message (see findMessageLinks).
-	messageLinks?: MessageLink[];
+	mediaLinks?: MediaLink[]; // default: the supported links in the message text
+	messageLinks?: MessageLink[]; // Discord message links (see findMessageLinks)
+	onConvertedReply?: FixedMediaReplyHandler; // adds WHTBA's reactions to a converted reply
 	resolvePreviews?: (message: Message, links: MessageLink[]) => Promise<MessagePreview[]>;
-	// Receives the reply when it holds message link previews, so the caller can remove
-	// it if the original message is deleted afterwards.
-	onPreviewReply?: (reply: Message) => void;
 }
 
-// Media-only channels delete messages without attachments or a qualifying link preview.
-// When that is certain, no preview is sent; otherwise the caller removes the preview if
-// the message is deleted after all.
-const removedAsTextOnly = async (message: Message, prisma: any): Promise<boolean> => {
-	if (message.attachments?.size || hasOtherLinks(message.content)) return false;
+export interface AutomaticMediaResult {
+	handled: boolean; // a reply was sent
+	// The reply when it holds message link previews, so the caller can remove it if the
+	// original message is deleted afterwards.
+	previewReply?: Message;
+}
+
+const NOT_HANDLED: AutomaticMediaResult = { handled: false };
+
+// The server's preview settings, or null when previews are off in this channel.
+// Unavailable settings fall back to the defaults (all channels).
+const loadSettings = async (message: Message, prisma: any) => {
+	try {
+		const record = await getServerSettings(message.guildId!, prisma);
+		const server = record?.settings as ServerSettings | undefined;
+		const preferences = mediaHelperSettings(server);
+		return mediaEnabledInChannel(preferences, message.channelId) ? { server, preferences } : null;
+	}
+	catch (error) {
+		console.warn('Media settings unavailable, using defaults:', error);
+		return { server: undefined, preferences: defaultMediaHelperSettings as MediaHelperSettings };
+	}
+};
+
+// True when the media-only rule will certainly delete this message: then no preview is
+// sent. If another link might still keep it, the caller removes the preview later.
+const certainlyDeleted = async (message: Message, prisma: any): Promise<boolean> => {
 	try {
 		const record = await getChannelSettings(message.channelId, prisma);
-		return Boolean(record?.settings?.isTextForbidden);
+		return breaksMediaOnlyRule({
+			textForbidden: Boolean(record?.settings?.isTextForbidden),
+			hasAttachment: Boolean(message.attachments?.size),
+			hasMediaPreview: hasOtherLinks(message.content),
+		});
 	}
 	catch {
 		return false;
 	}
 };
 
-export const handleAutomaticMedia = async (
-	message: Message,
-	prisma: any,
-	links: MediaLink[] = findMediaLinks(message.content),
-	onFixedReply?: FixedMediaReplyHandler,
-	options: AutomaticMediaOptions = {},
-): Promise<boolean> => {
-	const messageLinks = options.messageLinks ?? [];
-	if (!message.guildId || message.author?.bot || (!links.length && !messageLinks.length)) return false;
-	let serverSettings: ServerSettings | undefined;
-	let preferences: MediaHelperSettings = defaultMediaHelperSettings;
+const previewsFor = async (message: Message, prisma: any, links: MessageLink[], preferences: MediaHelperSettings,
+	resolve = resolveMessagePreviews): Promise<MessagePreview[]> => {
+	if (!links.length || !messageLinksEnabled(preferences) || await certainlyDeleted(message, prisma)) return [];
+	return resolve(message, links);
+};
+
+// Only converted replies receive WHTBA's own reactions, never ordinary bot messages.
+const reactToConvertedReply = async (reply: Message, server: ServerSettings | undefined, channelId: string,
+	onConvertedReply: FixedMediaReplyHandler | undefined) => {
+	if (!onConvertedReply || server?.reactToBots !== true || !isReactionChannelAllowed(server, channelId)) return;
 	try {
-		const record = await getServerSettings(message.guildId, prisma);
-		serverSettings = record?.settings as ServerSettings | undefined;
-		preferences = mediaHelperSettings(serverSettings);
-		if (!mediaEnabledInChannel(preferences, message.channelId)) return false;
-	} catch (error) {
-		// Existing servers with unavailable settings still use all-channel defaults.
-		console.warn('Media settings unavailable, using defaults:', error);
+		await onConvertedReply(reply, server);
 	}
-	const previews = messageLinks.length && messageLinksEnabled(preferences) && !await removedAsTextOnly(message, prisma)
-		? await (options.resolvePreviews ?? resolveMessagePreviews)(message, messageLinks)
-		: [];
-	if (!links.length && !previews.length) return false;
-	// The message link is shown first (Discord renders it as "#channel ›"), its preview below.
+	catch (error) {
+		console.error('Failed to add reactions to converted reply:', error);
+	}
+};
+
+export const handleAutomaticMedia = async (message: Message, prisma: any, options: AutomaticMediaOptions = {}): Promise<AutomaticMediaResult> => {
+	const mediaLinks = options.mediaLinks ?? findMediaLinks(message.content);
+	const messageLinks = options.messageLinks ?? [];
+	if (!message.guildId || message.author?.bot || (!mediaLinks.length && !messageLinks.length)) return NOT_HANDLED;
+	const settings = await loadSettings(message, prisma);
+	if (!settings) return NOT_HANDLED;
+	const previews = await previewsFor(message, prisma, messageLinks, settings.preferences, options.resolvePreviews);
+	if (!mediaLinks.length && !previews.length) return NOT_HANDLED;
+	// Converted links first; then each message link (Discord renders it as "#channel ›")
+	// with its preview below.
 	const reply = await message.reply({
-		content: [...links.map(proxyEmbedLine), ...previews.map(preview => preview.link.url)].join('\n\n'),
+		content: [...mediaLinks.map(proxyEmbedLine), ...previews.map(preview => preview.link.url)].join('\n\n'),
 		embeds: previews.map(preview => preview.embed),
 		allowedMentions: { parse: [], repliedUser: false },
 	});
-	if (previews.length) options.onPreviewReply?.(reply);
 	// Message link previews have no original embed to replace and get no votes.
-	if (!links.length) return true;
-	// Hide the original preview right away; reactions below can take a few seconds.
-	await suppressOriginalEmbeds(message);
-	// Only converted replies receive WHTBA's own reactions, never ordinary bot messages.
-	if (onFixedReply && serverSettings?.reactToBots === true &&
-		isReactionChannelAllowed(serverSettings, message.channelId)) {
-		try { await onFixedReply(reply, serverSettings); }
-		catch (error) {
-			console.error('Failed to add reactions to converted reply:', error);
-		}
+	if (mediaLinks.length) {
+		// Hide the original preview right away; reactions below can take a few seconds.
+		await suppressOriginalEmbeds(message);
+		await reactToConvertedReply(reply, settings.server, message.channelId, options.onConvertedReply);
 	}
-	return true;
+	return { handled: true, previewReply: previews.length ? reply : undefined };
 };

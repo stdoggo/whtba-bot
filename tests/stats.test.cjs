@@ -112,7 +112,11 @@ test('charts render as PNG images', () => {
   assert.deepEqual(long.subarray(0, 4), png);
   const ranking = chart.renderRanking({ title: 'Sıralama', labels: ['Çağrı', 'Şule', 'Ömer'], values: [30, 20, 10] });
   assert.deepEqual(ranking.subarray(0, 4), png);
-  assert.equal(chart.formatNumber(12345), '12.345');
+  const format = require('../src/stats/format');
+  assert.equal(format.formatNumber(12345), '12.345');
+  assert.equal(format.countWithUnit(1234, 'mesaj'), '1.234 mesaj');
+  assert.equal(format.percent(1, 8), '%12,5');
+  assert.equal(format.percent(1, 0), '%0');
 });
 
 test('system messages are not counted and thread messages belong to the parent channel', () => {

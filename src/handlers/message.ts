@@ -5,6 +5,8 @@ import { isReactionChannelAllowed } from '../settings/reaction-channels';
 import { isReactionAuthorAllowed } from '../settings/bot-reactions';
 import { isValidEnvironment, processInitialReactions } from '../utils';
 import { RegisterMessageParams, registerMessage } from '../queries/register-message';
+import { breaksMediaOnlyRule } from '../settings/media-only';
+import { sleep } from '../shared/discord';
 
 // No /g flag: a global regex keeps lastIndex between .test() calls.
 const urlRegex = /(?:(?:https?|ftp|file):\/\/|www\.|ftp\.)(?:\([-A-Z0-9+&@#/%=~_|$?!:,.]*\)|[-A-Z0-9+&@#/%=~_|$?!:,.])*(?:\([-A-Z0-9+&@#/%=~_|$?!:,.]*\)|[A-Z0-9+&@#/%=~_|$])/im;
@@ -27,7 +29,7 @@ const EMBED_POLL_MS = 250;
 export const waitForEmbeds = async (message: Message | PartialMessage, timeoutMs = EMBED_WAIT_MS): Promise<void> => {
 	const until = Date.now() + timeoutMs;
 	while (!message.embeds?.length && Date.now() < until) {
-		await new Promise(resolve => setTimeout(resolve, EMBED_POLL_MS));
+		await sleep(EMBED_POLL_MS);
 	}
 };
 
@@ -104,7 +106,7 @@ export const processMessage = async (client: any, m: Message | PartialMessage, p
 		}
 	}
 
-	if(isTextForbidden && !isReactableEmbed && !message.attachments.first()) {
+	if (breaksMediaOnlyRule({ textForbidden: Boolean(isTextForbidden), hasAttachment: Boolean(message.attachments.first()), hasMediaPreview: isReactableEmbed })) {
 		await message.delete().catch((error: unknown) => console.warn('Could not delete text-only message ' + message.id + ':', error));
 		return 'deleted';
 	}

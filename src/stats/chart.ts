@@ -1,5 +1,7 @@
 import { createCanvas, GlobalFonts } from '@napi-rs/canvas';
 import { Chart, ChartConfiguration, Plugin, registerables } from 'chart.js';
+import { formatNumber } from './format';
+import { ACCENT_HEX, accentRgba } from '../shared/style';
 
 // Renders statistics charts locally to PNG. No data leaves the machine.
 
@@ -12,8 +14,8 @@ const COLORS = {
 	text: '#dbdee1',
 	muted: '#949ba4',
 	grid: 'rgba(255,255,255,0.08)',
-	accent: '#5865f2',
-	accentFill: 'rgba(88,101,242,0.25)',
+	accent: ACCENT_HEX,
+	accentFill: accentRgba(0.25),
 	highlight: '#fee75c',
 };
 
@@ -40,8 +42,6 @@ const fontFamily = () => {
 	return '"WHTBA Stats", "DejaVu Sans", "Segoe UI", Arial, sans-serif';
 };
 
-const numberFormat = new Intl.NumberFormat('tr-TR');
-export const formatNumber = (value: number) => numberFormat.format(value);
 
 const background: Plugin = {
 	id: 'whtba-background',

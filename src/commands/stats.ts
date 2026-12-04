@@ -5,20 +5,23 @@ import {
 } from 'discord.js';
 import { Command } from '../constants';
 import { messageStats, prismaClient } from '../entry';
-import { formatNumber, renderRanking, renderTimeSeries } from '../stats/chart';
+import { renderRanking, renderTimeSeries } from '../stats/chart';
+import { countWithUnit, formatNumber, percent } from '../stats/format';
+import { ACCENT_COLOR } from '../shared/style';
 import {
 	StatsFilter, authorRank, countAuthors, countByHour, countChannels, countMessages, earliestMessageId,
 	getAuthorNames, topAuthors, topChannels,
 } from '../stats/store';
 import {
-	Interval, RangePreset, ResolvedRange, StatsInputError, autoInterval, bucketLabel, bucketStarts,
-	civilDate, civilDayOf, civilDayStartMs, daysToBuckets, formatBucketRange, formatDay, formatWeekday, hoursToDays, intervalNames,
-	intervalUnits, msToSnowflake, presetNames, rankDays, resolveRange, snowflakeToMs, statsTimeZone,
+	Interval, RangePreset, RangeToken, ResolvedRange, StatsInputError, autoInterval, bucketLabel, bucketStarts,
+	civilDate, civilDayOf, customRangeToken, daysRange, daysToBuckets, formatBucketRange, formatDay, formatWeekday,
+	hoursToDays, intervalNames, intervalUnits, isRangeToken, msToSnowflake, parseRangeToken, presetNames, rankDays,
+	resolveRange, snowflakeToMs, statsTimeZone,
 } from '../stats/time';
 
-const EMBED_COLOR = 0x5865f2;
 const MAX_BUCKETS = 1100;
-const TOP_DAYS = 20;
+// Charts of rankings (days, members, channels) show this many bars.
+const CHART_LIMIT = 20;
 
 // ---------------------------------------------------------------------------
 // Option definitions
@@ -63,26 +66,25 @@ const pageOption: Option = {
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
-const percent = (part: number, total: number) =>
-	total ? '%' + new Intl.NumberFormat('tr-TR', { maximumFractionDigits: 1 }).format(part / total * 100) : '%0';
-
-const plural = (value: number, unit: string) => formatNumber(value) + ' ' + unit;
-
 const filterFor = (range: ResolvedRange, extra: Partial<StatsFilter>): StatsFilter => ({
 	startId: msToSnowflake(range.startMs),
 	endId: msToSnowflake(range.endMs),
 	...extra,
 });
 
+// Time of the first stored message matching the filter (the start of "all time"), or
+// the server's creation when nothing is stored yet.
+const earliestMessageMs = async (guild: Guild, base: Partial<StatsFilter>): Promise<number> => {
+	const first = await earliestMessageId(prismaClient, base);
+	return first === null ? guild.createdTimestamp : snowflakeToMs(first);
+};
+
 const readRange = async (command: ChatInputCommandInteraction, guild: Guild, base: Partial<StatsFilter>, defaultPreset: RangePreset) => {
 	const from = command.options.getString('from');
 	const to = command.options.getString('to');
 	const preset = (command.options.getString('range') as RangePreset | null) ?? (from || to ? null : defaultPreset);
-	let earliestMs = guild.createdTimestamp;
-	if (preset === 'all' || (!from && to)) {
-		const first = await earliestMessageId(prismaClient, base);
-		if (first !== null) earliestMs = snowflakeToMs(first);
-	}
+	const needsEarliest = preset === 'all' || (!from && Boolean(to));
+	const earliestMs = needsEarliest ? await earliestMessageMs(guild, base) : guild.createdTimestamp;
 	return resolveRange({ preset, from, to, nowMs: Date.now(), earliestMs, zone: statsTimeZone() });
 };
 
@@ -155,7 +157,7 @@ interface Series {
 
 // Shared first line: "**Tüm zamanlar** · 2.110.164 mesaj · <details>".
 const summaryLine = (label: string, total: number, ...details: string[]) =>
-	['**' + label + '**', plural(total, 'mesaj'), ...details.filter(Boolean)].join(' · ');
+	['**' + label + '**', countWithUnit(total, 'mesaj'), ...details.filter(Boolean)].join(' · ');
 
 // First line with the span of days that have messages:
 // "**Tüm zamanlar** (11 Tem 2019 – bugün) · 192.221 mesaj · 2.607 gün · <details>".
@@ -164,7 +166,7 @@ const activeSummaryLine = (label: string, total: number, days: Map<number, numbe
 	const active = [...days].filter(([, count]) => count > 0).map(([day]) => day);
 	if (!active.length) return summaryLine(label, total, ...details);
 	const span = custom ? '' : ' (' + bucketLabel(Math.min(...active), 'day', true) + ' – bugün)';
-	return ['**' + label + '**' + span, plural(total, 'mesaj'), plural(active.length, 'gün'), ...details.filter(Boolean)].join(' · ');
+	return ['**' + label + '**' + span, countWithUnit(total, 'mesaj'), countWithUnit(active.length, 'gün'), ...details.filter(Boolean)].join(' · ');
 };
 
 const buildSeries = async (range: ResolvedRange, filter: StatsFilter, requested: Interval | null): Promise<Series> => {
@@ -185,6 +187,19 @@ const buildSeries = async (range: ResolvedRange, filter: StatsFilter, requested:
 	return { interval, starts, values, labels, total: values.reduce((a, b) => a + b, 0), peakIndex, days };
 };
 
+// "Ortalama / gün" and "En yoğun gün" fields shared by /stats server and /stats user.
+const seriesFields = (series: Series, peakInline: boolean) => {
+	const unit = intervalUnits[series.interval];
+	const average = { name: 'Ortalama / ' + unit, value: formatNumber(Math.round(series.total / Math.max(series.starts.length, 1))), inline: true };
+	const peak = {
+		name: 'En yoğun ' + unit,
+		value: series.peakIndex < 0 ? '—' : formatBucketRange(series.starts[series.peakIndex], series.interval) +
+			' — **' + formatNumber(series.values[series.peakIndex]) + '**',
+		...(peakInline ? { inline: true } : {}),
+	};
+	return { average, peak };
+};
+
 const chartFile = (buffer: Buffer) => new AttachmentBuilder(buffer, { name: 'stats.png' });
 
 // ---------------------------------------------------------------------------
@@ -201,25 +216,21 @@ const serverStats = async (command: ChatInputCommandInteraction, guild: Guild) =
 	const scope = channel ? '#' + channel.name : guild.name;
 	const image = renderTimeSeries({
 		title: scope + ' · ' + intervalNames[series.interval] + ' mesajlar',
-		subtitle: range.label + ' · toplam ' + plural(series.total, 'mesaj'),
+		subtitle: range.label + ' · toplam ' + countWithUnit(series.total, 'mesaj'),
 		labels: series.labels, values: series.values, highlightIndex: series.peakIndex,
 		notes: botsChartNotes(base.includeBots),
 	});
-	const unit = intervalUnits[series.interval];
+	const { average, peak } = seriesFields(series, false);
 	const embed = new EmbedBuilder()
-		.setColor(EMBED_COLOR)
+		.setColor(ACCENT_COLOR)
 		.setTitle('📊 Mesaj istatistikleri — ' + scope)
 		.setDescription(activeSummaryLine(range.label, series.total, series.days, range.custom, intervalNames[series.interval] + ' görünüm') +
 			await botsLine(filter))
 		.addFields(
 			{ name: 'Toplam mesaj', value: formatNumber(series.total), inline: true },
-			{ name: 'Ortalama / ' + unit, value: formatNumber(Math.round(series.total / Math.max(series.starts.length, 1))), inline: true },
+			average,
 			{ name: 'Mesaj atan üye', value: formatNumber(authors), inline: true },
-			{
-				name: 'En yoğun ' + unit,
-				value: series.peakIndex < 0 ? '—' : formatBucketRange(series.starts[series.peakIndex], series.interval) +
-					' — **' + formatNumber(series.values[series.peakIndex]) + '**',
-			},
+			peak,
 		)
 		.setImage('attachment://stats.png')
 		.setFooter({ text: await footerText() });
@@ -245,13 +256,13 @@ const userStats = async (command: ChatInputCommandInteraction, guild: Guild) => 
 	const name = (await resolveNames(guild, [user.id])).get(user.id)!;
 	const image = renderTimeSeries({
 		title: name + ' · ' + intervalNames[series.interval] + ' mesajlar',
-		subtitle: range.label + (channel ? ' · #' + channel.name : '') + ' · toplam ' + plural(series.total, 'mesaj'),
+		subtitle: range.label + (channel ? ' · #' + channel.name : '') + ' · toplam ' + countWithUnit(series.total, 'mesaj'),
 		labels: series.labels, values: series.values, highlightIndex: series.peakIndex,
 		notes: botsChartNotes(base.includeBots),
 	});
-	const unit = intervalUnits[series.interval];
+	const { average, peak } = seriesFields(series, true);
 	const embed = new EmbedBuilder()
-		.setColor(EMBED_COLOR)
+		.setColor(ACCENT_COLOR)
 		.setTitle('👤 ' + name + ' — mesaj istatistikleri')
 		.setThumbnail(user.displayAvatarURL({ size: 128 }))
 		.setDescription('**' + range.label + '**' + (channel ? ' · <#' + channel.id + '>' : '') + ' · ' + intervalNames[series.interval] + ' görünüm' + await botsLine(filter))
@@ -259,13 +270,8 @@ const userStats = async (command: ChatInputCommandInteraction, guild: Guild) => 
 			{ name: 'Toplam mesaj', value: formatNumber(series.total), inline: true },
 			{ name: 'Sıralama', value: rank.rank ? '#' + rank.rank + ' / ' + formatNumber(authors) : '—', inline: true },
 			{ name: channel ? 'Kanal payı' : 'Sunucu payı', value: percent(series.total, serverTotal), inline: true },
-			{ name: 'Ortalama / ' + unit, value: formatNumber(Math.round(series.total / Math.max(series.starts.length, 1))), inline: true },
-			{
-				name: 'En yoğun ' + unit,
-				value: series.peakIndex < 0 ? '—' : formatBucketRange(series.starts[series.peakIndex], series.interval) +
-					' — **' + formatNumber(series.values[series.peakIndex]) + '**',
-				inline: true,
-			},
+			average,
+			peak,
 		)
 		.setImage('attachment://stats.png')
 		.setFooter({ text: await footerText() });
@@ -290,42 +296,36 @@ const PER_PAGE = 20;
 const MEDALS = ['🥇', '🥈', '🥉'];
 
 export type ListKind = 'days' | 'users' | 'channels';
-const KIND_CODES: Record<ListKind, string> = { days: 'd', users: 'u', channels: 'c' };
 
 export interface ListState {
 	kind: ListKind;
 	page: number; // 0-based
-	// Date range: a preset key, or "d<firstDay>-<lastDay>" for custom dates. Not used for days.
-	range: string;
+	range: RangeToken; // not used for days, which always cover all time
 	channelId: string | null;
 	userId: string | null; // days only
 	includeBots: boolean;
 	ownerId: string;
 }
+type ListFilters = Pick<ListState, 'range' | 'channelId' | 'userId'>;
 
-// Two filter slots keep the ID under Discord's 100 character limit:
-// days → channel, user; users → range, channel; channels → range.
 export const listCustomId = (state: ListState, page: number, tag: string) => {
-	const slots = state.kind === 'days'
-		? [state.channelId ?? '0', state.userId ?? '0']
-		: [state.range, state.kind === 'users' ? state.channelId ?? '0' : '0'];
-	return PAGE_PREFIX + [KIND_CODES[state.kind], page, ...slots, state.includeBots ? 1 : 0, state.ownerId, tag].join(':');
+	const slots = LIST_KINDS[state.kind].toSlots(state);
+	return PAGE_PREFIX + [LIST_KINDS[state.kind].code, page, ...slots, state.includeBots ? 1 : 0, state.ownerId, tag].join(':');
 };
 
+const slotId = (value: string | undefined) => value && value !== '0' && /^\d+$/.test(value) ? value : null;
+
 export const parseListId = (customId: string): ListState | null => {
-	const id = (value: string | undefined) => value && value !== '0' && /^\d+$/.test(value) ? value : null;
 	if (customId.startsWith(LEGACY_TOP_DAYS_PREFIX)) {
 		const [page, channelId, userId, bots, ownerId] = customId.slice(LEGACY_TOP_DAYS_PREFIX.length).split(':');
-		if (!/^\d+$/.test(page ?? '') || !id(ownerId)) return null;
-		return { kind: 'days', page: Number(page), range: 'all', channelId: id(channelId), userId: id(userId), includeBots: bots === '1', ownerId: ownerId! };
+		if (!/^\d+$/.test(page ?? '') || !slotId(ownerId)) return null;
+		return { kind: 'days', page: Number(page), range: 'all', channelId: slotId(channelId), userId: slotId(userId), includeBots: bots === '1', ownerId: ownerId! };
 	}
 	if (!customId.startsWith(PAGE_PREFIX)) return null;
 	const [code, page, slotA, slotB, bots, ownerId] = customId.slice(PAGE_PREFIX.length).split(':');
-	const kind = (Object.keys(KIND_CODES) as ListKind[]).find(key => KIND_CODES[key] === code);
-	if (!kind || !/^\d+$/.test(page ?? '') || !id(ownerId) || slotA === undefined || slotB === undefined) return null;
-	const base = { kind, page: Number(page), includeBots: bots === '1', ownerId: ownerId! };
-	if (kind === 'days') return { ...base, range: 'all', channelId: id(slotA), userId: id(slotB) };
-	return { ...base, range: slotA, channelId: kind === 'users' ? id(slotB) : null, userId: null };
+	const kind = (Object.keys(LIST_KINDS) as ListKind[]).find(key => LIST_KINDS[key].code === code);
+	if (!kind || !/^\d+$/.test(page ?? '') || !slotId(ownerId) || slotA === undefined || slotB === undefined) return null;
+	return { kind, page: Number(page), ...LIST_KINDS[kind].fromSlots(slotA, slotB), includeBots: bots === '1', ownerId: ownerId! };
 };
 
 export const isStatsComponent = (customId: string) =>
@@ -363,7 +363,7 @@ interface ListPage {
 }
 
 const renderList = async (state: ListState, list: ListPage) => {
-	const embed = new EmbedBuilder().setColor(EMBED_COLOR).setTitle(list.title);
+	const embed = new EmbedBuilder().setColor(ACCENT_COLOR).setTitle(list.title);
 	if (!list.total) {
 		embed.setDescription(list.empty + await botsLine(list.filter)).setFooter({ text: await footerText() });
 		return { embeds: [embed], files: [], components: [] };
@@ -379,33 +379,15 @@ const renderList = async (state: ListState, list: ListPage) => {
 };
 
 // Range tokens make a command's date range reproducible from a button ID.
-const rangeToken = (command: ChatInputCommandInteraction, range: ResolvedRange) => {
-	const from = command.options.getString('from');
-	const to = command.options.getString('to');
-	if (from || to) return 'd' + range.firstDay + '-' + range.lastDay;
-	return command.options.getString('range') ?? 'all';
-};
+const rangeToken = (command: ChatInputCommandInteraction, range: ResolvedRange): RangeToken =>
+	range.custom ? customRangeToken(range) : (command.options.getString('range') as RangePreset | null) ?? 'all';
 
-const rangeFromToken = async (token: string, guild: Guild, base: Partial<StatsFilter>): Promise<ResolvedRange> => {
+const rangeFromToken = async (token: RangeToken, guild: Guild, base: Partial<StatsFilter>): Promise<ResolvedRange> => {
 	const zone = statsTimeZone();
-	const custom = token.match(/^d(\d+)-(\d+)$/);
-	if (custom) {
-		const firstDay = Number(custom[1]);
-		const lastDay = Number(custom[2]);
-		return {
-			firstDay, lastDay, isAllTime: false, custom: true,
-			label: formatDay(firstDay) + ' – ' + formatDay(lastDay),
-			startMs: civilDayStartMs(firstDay, zone),
-			endMs: Math.min(civilDayStartMs(lastDay + 1, zone), Date.now() + 1),
-		};
-	}
-	const preset = (token in presetNames ? token : 'all') as RangePreset;
-	let earliestMs = guild.createdTimestamp;
-	if (preset === 'all') {
-		const first = await earliestMessageId(prismaClient, base);
-		if (first !== null) earliestMs = snowflakeToMs(first);
-	}
-	return resolveRange({ preset, nowMs: Date.now(), earliestMs, zone });
+	const parsed = parseRangeToken(token);
+	if ('firstDay' in parsed) return daysRange(parsed.firstDay, parsed.lastDay, Date.now(), zone);
+	const earliestMs = parsed.preset === 'all' ? await earliestMessageMs(guild, base) : guild.createdTimestamp;
+	return resolveRange({ preset: parsed.preset, nowMs: Date.now(), earliestMs, zone });
 };
 
 const buildDaysView = async (guild: Guild, state: ListState) => {
@@ -420,7 +402,7 @@ const buildDaysView = async (guild: Guild, state: ListState) => {
 		state.channelId ? '#' + (channel?.name ?? 'kanal') : guild.name,
 		state.userId ? (await resolveNames(guild, [state.userId])).get(state.userId) : null,
 	].filter(Boolean).join(' · ');
-	const chartDays = ranked.slice(0, TOP_DAYS);
+	const chartDays = ranked.slice(0, CHART_LIMIT);
 	return renderList(state, {
 		title: '📅 En çok mesaj atılan günler — ' + scope,
 		empty: 'Henüz kayıtlı mesaj yok.',
@@ -450,7 +432,7 @@ const buildUsersView = async (guild: Guild, state: ListState) => {
 		countMessages(prismaClient, filter),
 		countAuthors(prismaClient, filter),
 		authorRank(prismaClient, filter, state.ownerId),
-		topAuthors(prismaClient, filter, TOP_DAYS),
+		topAuthors(prismaClient, filter, CHART_LIMIT),
 	]);
 	const channel = state.channelId ? guild.channels.cache.get(state.channelId) : null;
 	const scope = state.channelId ? '#' + (channel?.name ?? 'kanal') : guild.name;
@@ -458,7 +440,7 @@ const buildUsersView = async (guild: Guild, state: ListState) => {
 		title: '🏆 En çok mesaj atanlar — ' + scope,
 		empty: '**' + range.label + '**\nBu aralıkta kayıtlı mesaj yok.',
 		filter,
-		header: summaryLine(range.label, total, plural(authors, 'üye')),
+		header: summaryLine(range.label, total, countWithUnit(authors, 'üye')),
 		total: authors,
 		lines: async offset => {
 			const page = offset ? await topAuthors(prismaClient, filter, PER_PAGE, offset) : top.slice(0, PER_PAGE);
@@ -474,7 +456,7 @@ const buildUsersView = async (guild: Guild, state: ListState) => {
 			return renderRanking({
 				notes,
 				title: 'En çok mesaj atanlar · ' + scope,
-				subtitle: range.label + ' · toplam ' + plural(total, 'mesaj'),
+				subtitle: range.label + ' · toplam ' + countWithUnit(total, 'mesaj'),
 				labels: top.map(item => names.get(item.id)!),
 				values: top.map(item => item.count),
 			});
@@ -491,13 +473,13 @@ const buildChannelsView = async (guild: Guild, state: ListState) => {
 	const [total, channels, top] = await Promise.all([
 		countMessages(prismaClient, filter),
 		countChannels(prismaClient, filter),
-		topChannels(prismaClient, filter, TOP_DAYS),
+		topChannels(prismaClient, filter, CHART_LIMIT),
 	]);
 	return renderList(state, {
 		title: '💬 En aktif kanallar — ' + guild.name,
 		empty: '**' + range.label + '**\nBu aralıkta kayıtlı mesaj yok.',
 		filter,
-		header: summaryLine(range.label, total, plural(channels, 'kanal')),
+		header: summaryLine(range.label, total, countWithUnit(channels, 'kanal')),
 		total: channels,
 		lines: async offset => {
 			const page = offset ? await topChannels(prismaClient, filter, PER_PAGE, offset) : top.slice(0, PER_PAGE);
@@ -507,7 +489,7 @@ const buildChannelsView = async (guild: Guild, state: ListState) => {
 		chart: async notes => renderRanking({
 			notes,
 			title: 'En aktif kanallar · ' + guild.name,
-			subtitle: range.label + ' · toplam ' + plural(total, 'mesaj'),
+			subtitle: range.label + ' · toplam ' + countWithUnit(total, 'mesaj'),
 			labels: await Promise.all(top.map(item => channelName(guild, item.id))),
 			values: top.map(item => item.count),
 		}),
@@ -516,21 +498,49 @@ const buildChannelsView = async (guild: Guild, state: ListState) => {
 	});
 };
 
-const buildListView = (guild: Guild, state: ListState) => {
-	if (state.kind === 'users') return buildUsersView(guild, state);
-	if (state.kind === 'channels') return buildChannelsView(guild, state);
-	return buildDaysView(guild, state);
+type ListView = Awaited<ReturnType<typeof renderList>>;
+
+// Everything that differs between the three paginated lists.
+interface ListKindSpec {
+	code: string; // in button IDs
+	command: string; // /stats subcommand, for the "use it yourself" hint
+	build: (guild: Guild, state: ListState) => Promise<ListView>;
+	options: { range: boolean; channel: boolean; user: boolean }; // command options the list reads
+	// Two filter slots keep a button ID under Discord's 100 characters.
+	toSlots: (filters: ListFilters) => [string, string];
+	fromSlots: (slotA: string, slotB: string) => ListFilters;
+}
+
+const slotRange = (value: string): RangeToken => isRangeToken(value) ? value : 'all';
+
+const LIST_KINDS: Record<ListKind, ListKindSpec> = {
+	days: {
+		code: 'd', command: 'top-days', build: buildDaysView,
+		options: { range: false, channel: true, user: true },
+		toSlots: filters => [filters.channelId ?? '0', filters.userId ?? '0'],
+		fromSlots: (channel, user) => ({ range: 'all', channelId: slotId(channel), userId: slotId(user) }),
+	},
+	users: {
+		code: 'u', command: 'leaderboard', build: buildUsersView,
+		options: { range: true, channel: true, user: false },
+		toSlots: filters => [filters.range, filters.channelId ?? '0'],
+		fromSlots: (range, channel) => ({ range: slotRange(range), channelId: slotId(channel), userId: null }),
+	},
+	channels: {
+		code: 'c', command: 'channels', build: buildChannelsView,
+		options: { range: true, channel: false, user: false },
+		toSlots: filters => [filters.range, '0'],
+		fromSlots: range => ({ range: slotRange(range), channelId: null, userId: null }),
+	},
 };
 
 const commandListState = async (command: ChatInputCommandInteraction, guild: Guild, kind: ListKind): Promise<ListState> => {
-	const user = kind === 'days' ? command.options.getUser('user') : null;
-	const channelId = kind === 'channels' ? null : command.options.getChannel('channel')?.id ?? null;
+	const { options } = LIST_KINDS[kind];
+	const user = options.user ? command.options.getUser('user') : null;
+	const channelId = options.channel ? command.options.getChannel('channel')?.id ?? null : null;
 	const includeBots = Boolean(user?.bot) || (command.options.getBoolean('include-bots') ?? false);
-	let range = 'all';
-	if (kind !== 'days') {
-		// Validates from/to and turns them into a token the buttons can carry.
-		range = rangeToken(command, await readRange(command, guild, { channelId, includeBots }, 'all'));
-	}
+	// Validates from/to and turns them into a token the buttons can carry.
+	const range = options.range ? rangeToken(command, await readRange(command, guild, { channelId, includeBots }, 'all')) : 'all';
 	return {
 		kind, range, channelId, includeBots,
 		page: (command.options.getInteger('page') ?? 1) - 1,
@@ -540,21 +550,19 @@ const commandListState = async (command: ChatInputCommandInteraction, guild: Gui
 };
 
 const listCommand = (kind: ListKind) => async (command: ChatInputCommandInteraction, guild: Guild) => {
-	const view = await buildListView(guild, await commandListState(command, guild, kind));
+	const view = await LIST_KINDS[kind].build(guild, await commandListState(command, guild, kind));
 	await command.editReply({ ...view, allowedMentions: { parse: [] } });
 };
 const leaderboard = listCommand('users');
 const channelRanking = listCommand('channels');
 const topDays = listCommand('days');
 
-const listCommandNames: Record<ListKind, string> = { days: 'top-days', users: 'leaderboard', channels: 'channels' };
-
 export const processStatsComponent = async (interaction: ButtonInteraction) => {
 	const state = parseListId(interaction.customId);
 	if (!state || !interaction.guild) return;
 	if (interaction.user.id !== state.ownerId) {
 		await interaction.reply({
-			content: 'Bu sayfaları yalnızca komutu kullanan kişi çevirebilir. Kendin için `/stats ' + listCommandNames[state.kind] + '` kullan.',
+			content: 'Bu sayfaları yalnızca komutu kullanan kişi çevirebilir. Kendin için `/stats ' + LIST_KINDS[state.kind].command + '` kullan.',
 			ephemeral: true,
 		});
 		return;
@@ -562,7 +570,7 @@ export const processStatsComponent = async (interaction: ButtonInteraction) => {
 	await interaction.deferUpdate();
 	try {
 		await messageStats.flush();
-		const view = await buildListView(interaction.guild, state);
+		const view = await LIST_KINDS[state.kind].build(interaction.guild, state);
 		await interaction.editReply({ ...view, attachments: [], allowedMentions: { parse: [] } });
 	}
 	catch (error) {
@@ -603,7 +611,7 @@ const syncStats = async (command: ChatInputCommandInteraction, guild: Guild) => 
 		lines.push('**Kanallar ve başlıklar:** ' + formatNumber(progress.doneChannels) + ' / ' + formatNumber(progress.totalChannels) +
 			(progress.skippedChannels ? ' · erişilemeyen: ' + formatNumber(progress.skippedChannels) : '') +
 			(progress.failedChannels ? ' · hata: ' + formatNumber(progress.failedChannels) : ''));
-		lines.push('**Bu çalıştırmada okunan:** ' + plural(progress.fetchedThisRun, 'mesaj'));
+		lines.push('**Bu çalıştırmada okunan:** ' + countWithUnit(progress.fetchedThisRun, 'mesaj'));
 	}
 	if (progress.current.length) lines.push('**Şu an taranıyor:** ' + progress.current.slice(0, 5).join(', '));
 	if (progress.catchUpRunning) lines.push('Bot kapalıyken atılan mesajlar tamamlanıyor…');

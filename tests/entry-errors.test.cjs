@@ -21,10 +21,7 @@ const stubs = {
     getMessageParams: () => ({}),
   },
   './media/automatic': {
-    handleAutomaticMedia: async (_message, _prisma, _links, _onFixed, options) => {
-      options?.onPreviewReply?.(previewReply);
-      return true;
-    },
+    handleAutomaticMedia: async () => ({ handled: true, previewReply }),
   },
 };
 for (const [relative, exports] of Object.entries(stubs)) {

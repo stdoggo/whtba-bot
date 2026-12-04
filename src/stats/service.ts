@@ -1,11 +1,11 @@
 import {
-	ChannelType, Collection, DiscordAPIError, Guild, GuildMember, Message, PartialMessage,
-	PermissionFlagsBits,
+	ChannelType, Collection, Guild, GuildMember, Message, PartialMessage, PermissionFlagsBits, PermissionsBitField,
 } from 'discord.js';
 import {
-	LoggedMessage, deleteMessages, getState, insertMessages, saveAuthorNames, setState,
+	BACKFILL_KEYS, LoggedMessage, deleteMessages, getState, insertMessages, saveAuthorNames, setState,
 } from './store';
-import { msToSnowflake } from './time';
+import { idBounds, msToSnowflake } from './time';
+import { canReadHistory, displayNameOf, isPermanentDiscordError, withRetry } from '../shared/discord';
 
 // Message statistics run in three layers:
 // 1. Live tracking: every new message is queued and written in small batches.
@@ -23,7 +23,6 @@ const GUILD_MEDIA_CHANNEL = 16;
 const THREAD_PARENT_TYPES = new Set<number>([
 	ChannelType.GuildText, ChannelType.GuildAnnouncement, ChannelType.GuildForum, GUILD_MEDIA_CHANNEL,
 ]);
-const FATAL_DISCORD_CODES = new Set([10003, 50001, 50013]); // unknown channel, missing access/permissions
 const FLUSH_DELAY_MS = 2000;
 const FLUSH_SIZE = 100;
 const WATERMARK_FLUSH_MS = 30000;
@@ -31,7 +30,24 @@ const BACKFILL_CONCURRENCY = 3;
 const PAGE = 100;
 const FLUSH_RETRY_MS = 5000;
 
-type AnyChannel = any;
+const RETRY_DELAYS = [2000, 5000, 15000];
+
+// The parts of a discord.js text channel, voice channel or thread that the scanner uses.
+interface ScanChannel {
+	id: string;
+	type: number;
+	name?: string | null;
+	parentId?: string | null;
+	lastMessageId?: string | null;
+	archiveTimestamp?: number | null;
+	permissionsFor(member: GuildMember): Readonly<PermissionsBitField> | null;
+	messages: { fetch(options: { limit: number; before?: string; after?: string; cache: boolean }): Promise<Collection<string, Message>> };
+	threads?: {
+		fetchArchived(options: { type: 'public' | 'private'; fetchAll: boolean; before?: Date; limit: number }, cache: boolean):
+			Promise<{ threads: Collection<string, ScanChannel>; hasMore: boolean }>;
+	};
+}
+const asScanChannel = (channel: unknown) => channel as ScanChannel;
 
 export type BackfillStatus = 'idle' | 'running' | 'stopped' | 'partial' | 'done';
 
@@ -50,24 +66,7 @@ export interface BackfillProgress {
 	catchUpRunning: boolean;
 }
 
-const maxId = (ids: Iterable<string>): bigint | null => {
-	let result: bigint | null = null;
-	for (const id of ids) {
-		const value = BigInt(id);
-		if (result === null || value > result) result = value;
-	}
-	return result;
-};
-const minId = (ids: Iterable<string>): bigint | null => {
-	let result: bigint | null = null;
-	for (const id of ids) {
-		const value = BigInt(id);
-		if (result === null || value < result) result = value;
-	}
-	return result;
-};
-
-const isThreadChannel = (channel: AnyChannel) =>
+const isThreadChannel = (channel: { type?: number } | null | undefined) =>
 	channel?.type === ChannelType.PublicThread || channel?.type === ChannelType.PrivateThread ||
 	channel?.type === ChannelType.AnnouncementThread;
 
@@ -75,8 +74,8 @@ const isThreadChannel = (channel: AnyChannel) =>
 // boosts, thread notices...) are not counted.
 export const toLoggedMessage = (message: Message | PartialMessage, parentId?: string | null): LoggedMessage | null => {
 	if (!message.guildId || !message.author || message.system) return null;
-	const channel: AnyChannel = message.channel;
-	const parent = parentId ?? (isThreadChannel(channel) ? channel.parentId : null);
+	const channel = message.channel as Partial<ScanChannel> | null;
+	const parent = parentId ?? (isThreadChannel(channel) ? channel?.parentId : null);
 	return {
 		id: message.id,
 		channelId: parent ?? message.channelId,
@@ -86,28 +85,8 @@ export const toLoggedMessage = (message: Message | PartialMessage, parentId?: st
 	};
 };
 
-export const authorDisplayName = (message: Message | PartialMessage, member?: GuildMember | null): string | null => {
-	const author = message.author;
-	if (!author) return null;
-	return member?.displayName ?? author.globalName ?? author.username ?? null;
-};
-
-const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
-
-const isFatal = (error: unknown) => error instanceof DiscordAPIError && FATAL_DISCORD_CODES.has(Number(error.code));
-
-const withRetry = async <T>(task: () => Promise<T>): Promise<T> => {
-	const delays = [2000, 5000, 15000];
-	for (let attempt = 0; ; attempt++) {
-		try {
-			return await task();
-		}
-		catch (error) {
-			if (isFatal(error) || attempt >= delays.length) throw error;
-			await sleep(delays[attempt]);
-		}
-	}
-};
+export const authorDisplayName = (message: Message | PartialMessage, member?: GuildMember | null): string | null =>
+	message.author ? displayNameOf(message.author, member) : null;
 
 export class MessageStatsService {
 	private queue: LoggedMessage[] = [];
@@ -209,7 +188,7 @@ export class MessageStatsService {
 			bySync.set(row.syncId, entry);
 		}
 		for (const [syncId, { parentId, ids }] of bySync) {
-			const newest = maxId(ids)!;
+			const newest = idBounds(ids)!.max;
 			if (this.live.has(syncId)) {
 				const pending = this.pendingWatermarks.get(syncId);
 				if (pending === undefined || newest > pending) this.pendingWatermarks.set(syncId, newest);
@@ -277,7 +256,7 @@ export class MessageStatsService {
 		this.watermarked = new Set(rows.map(row => String(row.id)));
 		this.trackingLoaded = true;
 
-		const status = await getState(this.prisma, 'backfill.status');
+		const status = await getState(this.prisma, BACKFILL_KEYS.status);
 		if (status === 'running' && !this.backfillRunning) {
 			console.log('Message stats: resuming history scan.');
 			void this.startBackfill(guild);
@@ -290,11 +269,10 @@ export class MessageStatsService {
 		this.catchUpRunning = true;
 		try {
 			const me = guild.members.me ?? await guild.members.fetchMe();
-			const channels = [...guild.channels.cache.values()].filter((channel: AnyChannel) =>
-				MESSAGE_CHANNEL_TYPES.has(channel.type) &&
-				channel.permissionsFor(me)?.has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.ReadMessageHistory]));
+			const channels = [...guild.channels.cache.values()].map(asScanChannel)
+				.filter(channel => MESSAGE_CHANNEL_TYPES.has(channel.type) && canReadHistory(channel, me));
 			let fetched = 0;
-			for (const channel of channels as AnyChannel[]) {
+			for (const channel of channels) {
 				if (session !== this.session) return;
 				const watermark = watermarks.get(channel.id);
 				const last = channel.lastMessageId ? BigInt(channel.lastMessageId) : null;
@@ -325,16 +303,16 @@ export class MessageStatsService {
 		}
 	}
 
-	private async fetchForward(channel: AnyChannel, after: bigint, session: number): Promise<number> {
+	private async fetchForward(channel: ScanChannel, after: bigint, session: number): Promise<number> {
 		let cursor = after;
 		let total = 0;
 		for (;;) {
 			if (session !== this.session) return total;
-			const page: Collection<string, Message> = await withRetry(() =>
-				channel.messages.fetch({ after: cursor.toString(), limit: PAGE, cache: false }));
-			await this.storePage(page, isThreadChannel(channel) ? channel.parentId : null);
+			const page = await withRetry(() =>
+				channel.messages.fetch({ after: cursor.toString(), limit: PAGE, cache: false }), RETRY_DELAYS);
+			await this.storePage(page, isThreadChannel(channel) ? channel.parentId ?? null : null);
 			total += page.size;
-			const newest = maxId(page.keys());
+			const newest = idBounds(page.keys())?.max ?? null;
 			if (newest !== null && newest > cursor) {
 				cursor = newest;
 				await this.raiseWatermark(channel.id, cursor);
@@ -370,12 +348,12 @@ export class MessageStatsService {
 		this.stopRequested = false;
 		this.progress = { total: 0, done: 0, skipped: 0, failed: 0, fetched: 0, startedAt: Date.now() };
 		this.current.clear();
-		await setState(this.prisma, 'backfill.status', 'running');
-		await setState(this.prisma, 'backfill.startedAt', String(this.progress.startedAt));
+		await setState(this.prisma, BACKFILL_KEYS.status, 'running');
+		await setState(this.prisma, BACKFILL_KEYS.startedAt, String(this.progress.startedAt));
 		void this.runBackfill(guild)
 			.catch(async error => {
 				console.error('Message stats history scan:', error);
-				await setState(this.prisma, 'backfill.status', 'partial').catch(() => undefined);
+				await setState(this.prisma, BACKFILL_KEYS.status, 'partial').catch(() => undefined);
 			})
 			.finally(() => {
 				this.backfillRunning = false;
@@ -387,14 +365,14 @@ export class MessageStatsService {
 	async stopBackfill(): Promise<boolean> {
 		if (!this.backfillRunning) return false;
 		this.stopRequested = true;
-		await setState(this.prisma, 'backfill.status', 'stopped');
+		await setState(this.prisma, BACKFILL_KEYS.status, 'stopped');
 		return true;
 	}
 
 	async getProgress(): Promise<BackfillProgress> {
-		const status = (await getState(this.prisma, 'backfill.status') ?? 'idle') as BackfillStatus;
-		const finished = await getState(this.prisma, 'backfill.finishedAt');
-		const started = await getState(this.prisma, 'backfill.startedAt');
+		const status = (await getState(this.prisma, BACKFILL_KEYS.status) ?? 'idle') as BackfillStatus;
+		const finished = await getState(this.prisma, BACKFILL_KEYS.finishedAt);
+		const started = await getState(this.prisma, BACKFILL_KEYS.startedAt);
 		return {
 			status,
 			running: this.backfillRunning,
@@ -412,7 +390,7 @@ export class MessageStatsService {
 	}
 
 	async isHistoryComplete(): Promise<boolean> {
-		return (await getState(this.prisma, 'backfill.status')) === 'done';
+		return (await getState(this.prisma, BACKFILL_KEYS.status)) === 'done';
 	}
 
 	private async runBackfill(guild: Guild) {
@@ -437,6 +415,7 @@ export class MessageStatsService {
 		const worker = async () => {
 			while (pending.length && !this.stopRequested) {
 				const channel = pending.shift();
+				if (!channel) break;
 				const result = await this.backfillChannel(channel, session, () => this.stopRequested).catch(error => {
 					console.error('Message stats history scan failed for channel', channel.id, error);
 					return null;
@@ -451,12 +430,12 @@ export class MessageStatsService {
 		if (this.stopRequested) return;
 
 		const remaining = await this.prisma.messageSyncChannel.count({ where: { backfillDone: false, id: { in: targetIds } } });
-		await setState(this.prisma, 'backfill.status', remaining ? 'partial' : 'done');
-		await setState(this.prisma, 'backfill.finishedAt', String(Date.now()));
+		await setState(this.prisma, BACKFILL_KEYS.status, remaining ? 'partial' : 'done');
+		await setState(this.prisma, BACKFILL_KEYS.finishedAt, String(Date.now()));
 		console.log('Message stats: history scan finished (' + this.progress.fetched + ' messages read, ' + remaining + ' channels incomplete).');
 	}
 
-	private async ensureSyncRow(channel: AnyChannel) {
+	private async ensureSyncRow(channel: ScanChannel) {
 		const parentId = isThreadChannel(channel) && channel.parentId ? BigInt(channel.parentId) : null;
 		const name = typeof channel.name === 'string' ? channel.name.slice(0, 100) : null;
 		await this.prisma.messageSyncChannel.upsert({
@@ -467,14 +446,14 @@ export class MessageStatsService {
 	}
 
 	// Every readable message channel, voice text chat, active thread and archived thread.
-	private async discoverTargets(guild: Guild): Promise<AnyChannel[]> {
+	private async discoverTargets(guild: Guild): Promise<ScanChannel[]> {
 		const me = guild.members.me ?? await guild.members.fetchMe();
-		const readable = (channel: AnyChannel) =>
-			channel.permissionsFor(me)?.has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.ReadMessageHistory]);
-		const targets = new Map<string, AnyChannel>();
+		const readable = (channel: ScanChannel) => canReadHistory(channel, me);
+		const targets = new Map<string, ScanChannel>();
 		const channels = await guild.channels.fetch();
-		for (const channel of channels.values() as Iterable<AnyChannel>) {
-			if (!channel) continue;
+		for (const found of channels.values()) {
+			if (!found) continue;
+			const channel = asScanChannel(found);
 			if (MESSAGE_CHANNEL_TYPES.has(channel.type)) {
 				if (readable(channel)) targets.set(channel.id, channel);
 				else this.progress.skipped++;
@@ -483,14 +462,16 @@ export class MessageStatsService {
 			const types: ('public' | 'private')[] = ['public'];
 			if (channel.type !== ChannelType.GuildForum && channel.type !== GUILD_MEDIA_CHANNEL &&
 				channel.permissionsFor(me)?.has(PermissionFlagsBits.ManageThreads)) types.push('private');
+			const threads = channel.threads;
+			if (!threads) continue;
 			for (const type of types) {
 				try {
 					let before: Date | undefined;
 					for (;;) {
-						const result = await withRetry<any>(() => channel.threads.fetchArchived({ type, fetchAll: true, before, limit: 100 }, false));
+						const result = await withRetry(() => threads.fetchArchived({ type, fetchAll: true, before, limit: 100 }, false), RETRY_DELAYS);
 						for (const thread of result.threads.values()) targets.set(thread.id, thread);
 						if (!result.hasMore || !result.threads.size) break;
-						const oldest = Math.min(...[...result.threads.values()].map((t: AnyChannel) => t.archiveTimestamp ?? Date.now()));
+						const oldest = Math.min(...[...result.threads.values()].map(thread => thread.archiveTimestamp ?? Date.now()));
 						before = new Date(oldest);
 					}
 				}
@@ -501,7 +482,7 @@ export class MessageStatsService {
 		}
 		try {
 			const active = await guild.channels.fetchActiveThreads();
-			for (const thread of active.threads.values()) targets.set(thread.id, thread);
+			for (const thread of active.threads.values()) targets.set(thread.id, asScanChannel(thread));
 		}
 		catch (error) {
 			console.warn('Message stats: active threads unavailable', (error as Error).message);
@@ -511,11 +492,11 @@ export class MessageStatsService {
 	}
 
 	// Reads one channel backwards from its saved cursor to its first message.
-	private async backfillChannel(channel: AnyChannel, session: number, shouldStop: () => boolean): Promise<{ count: number; skipped: boolean }> {
+	private async backfillChannel(channel: ScanChannel, session: number, shouldStop: () => boolean): Promise<{ count: number; skipped: boolean }> {
 		const id = BigInt(channel.id);
 		const row = await this.prisma.messageSyncChannel.findUnique({ where: { id } });
 		if (row?.backfillDone) return { count: 0, skipped: Boolean(row.lastError) };
-		const parentId = isThreadChannel(channel) ? channel.parentId : null;
+		const parentId = isThreadChannel(channel) ? channel.parentId ?? null : null;
 		let before: string | undefined = row?.backfillCursor ? String(row.backfillCursor) : undefined;
 		let firstPage = true;
 		let total = 0;
@@ -525,17 +506,18 @@ export class MessageStatsService {
 				let page: Collection<string, Message>;
 				const fetchedAt = Date.now();
 				try {
-					page = await withRetry(() => channel.messages.fetch({ limit: PAGE, before, cache: false }));
+					page = await withRetry(() => channel.messages.fetch({ limit: PAGE, before, cache: false }), RETRY_DELAYS);
 				}
 				catch (error) {
-					if (!isFatal(error)) throw error;
+					if (!isPermanentDiscordError(error)) throw error;
 					await this.prisma.messageSyncChannel.update({ where: { id }, data: { backfillDone: true, lastError: (error as Error).message.slice(0, 200) } });
 					return { count: total, skipped: true };
 				}
 				await this.storePage(page, parentId);
 				total += page.size;
 				this.progress.fetched += page.size;
-				const oldest = minId(page.keys());
+				const bounds = idBounds(page.keys());
+				const oldest = bounds?.min ?? null;
 				const finished = page.size < PAGE;
 				await this.prisma.messageSyncChannel.update({
 					where: { id },
@@ -549,7 +531,7 @@ export class MessageStatsService {
 				if (firstPage && !before) {
 					// The newest page doubles as the starting point for gap catch-up. An empty
 					// channel starts from the moment it was read: everything before is known.
-					const newest = maxId(page.keys()) ?? msToSnowflake(fetchedAt) - 1n;
+					const newest = bounds?.max ?? msToSnowflake(fetchedAt) - 1n;
 					if (newest >= 0n) {
 						const updated = await this.prisma.messageSyncChannel.updateMany({ where: { id, watermark: null }, data: { watermark: newest } });
 						if (updated.count && this.trackingLoaded && session === this.session) {

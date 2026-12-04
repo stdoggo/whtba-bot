@@ -1,4 +1,6 @@
 import { ChannelType, EmbedBuilder, GuildMember, Message, PermissionFlagsBits, escapeMarkdown } from 'discord.js';
+import { canReadHistory, displayNameOf } from '../shared/discord';
+import { ACCENT_COLOR } from '../shared/style';
 
 // Previews of Discord message links ("https://discord.com/channels/<guild>/<channel>/<message>"),
 // shown like a quote: the link itself (Discord renders it as "#channel ›") followed by an
@@ -18,7 +20,6 @@ export interface MessagePreview {
 
 const MAX_LINKS = 3;
 const MESSAGE_LINK = /(<)?https?:\/\/(?:(?:ptb|canary)\.)?discord(?:app)?\.com\/channels\/(\d{17,20})\/(\d{17,20})\/(\d{17,20})(>)?/gi;
-const PREVIEW_COLOR = 0x5865f2;
 const MAX_TEXT = 1800;
 
 // Only links to this server; links wrapped in <...> are left alone, like Discord does.
@@ -55,9 +56,9 @@ export const buildMessagePreview = (target: Message, link: MessageLink): EmbedBu
 	const member = target.member;
 	const author = target.author;
 	const embed = new EmbedBuilder()
-		.setColor(member?.displayColor || PREVIEW_COLOR)
+		.setColor(member?.displayColor || ACCENT_COLOR)
 		.setAuthor({
-			name: member?.displayName ?? author?.globalName ?? author?.username ?? 'Bilinmeyen',
+			name: displayNameOf(author, member) ?? 'Bilinmeyen',
 			iconURL: (member ?? author)?.displayAvatarURL({ size: 64 }),
 			url: link.url,
 		})
@@ -103,8 +104,7 @@ const isNsfw = (channel: any): boolean => Boolean(channel?.nsfw || channel?.pare
 // never reveals private channels. NSFW content is only shown in NSFW channels.
 export const canPreview = (target: any, source: any, member: GuildMember | null | undefined): boolean => {
 	if (!member || !target?.isTextBased?.() || !('messages' in target)) return false;
-	const permissions = target.permissionsFor?.(member);
-	if (!permissions?.has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.ReadMessageHistory])) return false;
+	if (!canReadHistory(target, member)) return false;
 	return !isNsfw(target) || isNsfw(source);
 };
 

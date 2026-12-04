@@ -85,18 +85,21 @@ discordClient.on(Events.MessageCreate, (message: any) => {
 	const links = findMediaLinks(message.content ?? '');
 	const messageLinks = findMessageLinks(message.content ?? '', allowedGuildId);
 	if (links.length || messageLinks.length) {
-		let previewReply: { delete: () => Promise<unknown> } | undefined;
-		void handleAutomaticMedia(message, prismaClient, links, async (reply, settings) => {
-			await processInitialReactions(reply, settings);
-			await registerMessage(getMessageParams(reply.channel.id, reply.guild!.id, reply.author.id, reply), prismaClient);
-		}, { messageLinks, onPreviewReply: reply => { previewReply = reply; } }).then(async processed => {
+		void handleAutomaticMedia(message, prismaClient, {
+			mediaLinks: links,
+			messageLinks,
+			onConvertedReply: async (reply, settings) => {
+				await processInitialReactions(reply, settings);
+				await registerMessage(getMessageParams(reply.channel.id, reply.guild!.id, reply.author.id, reply), prismaClient);
+			},
+		}).then(async result => {
 			// A converted media link replaces the message's own handling; a message link
 			// preview does not, so reactions and media-only channel rules still apply.
-			if (processed && links.length) return;
+			if (result.handled && links.length) return;
 			const outcome = await processMessage(discordClient, message, prismaClient);
 			// The message was removed as text-only: do not leave its preview behind.
-			if (outcome === 'deleted' && previewReply) {
-				await previewReply.delete().catch(error => console.warn('Could not delete preview reply:', error));
+			if (outcome === 'deleted' && result.previewReply) {
+				await result.previewReply.delete().catch(error => console.warn('Could not delete preview reply:', error));
 			}
 		}).catch(error => console.error('Media preview handler:', error));
 		return;

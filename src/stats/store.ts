@@ -1,5 +1,5 @@
 import { Prisma } from '@prisma/client';
-import { DISCORD_EPOCH, snowflakeToMs } from './time';
+import { DISCORD_EPOCH, HOUR_MS, snowflakeToMs } from './time';
 
 // Database access for message statistics. Every function receives the Prisma
 // client explicitly so it can be used by the bot, scripts and tests alike.
@@ -53,9 +53,10 @@ const where = (filter: StatsFilter, grouped = false) => {
 	return Prisma.sql`WHERE ${Prisma.join(conditions, ' AND ')}`;
 };
 
-const HOUR_SQL = `((("id" >> 22) + ${DISCORD_EPOCH}) / 3600000)`;
+// UTC hour (hours since 1970) of a message, computed from its snowflake ID column.
+const hourOf = (idColumn: string) => `(((${idColumn} >> 22) + ${DISCORD_EPOCH}) / ${HOUR_MS})`;
+const HOUR_SQL = hourOf('"id"');
 const HOUR_EXPR = Prisma.raw(HOUR_SQL);
-const HOUR_MS = 3600000;
 
 // ---------------------------------------------------------------------------
 // Hourly summary table
@@ -68,12 +69,12 @@ let hourStatsReady = false;
 const HOUR_TRIGGERS = [
 	`CREATE TRIGGER IF NOT EXISTS "MessageLog_hour_insert" AFTER INSERT ON "MessageLog" BEGIN
 		INSERT INTO "MessageHourStat" ("hour", "isBot", "count")
-		VALUES ((((NEW."id" >> 22) + ${DISCORD_EPOCH}) / 3600000), NEW."isBot", 1)
+		VALUES (${hourOf('NEW."id"')}, NEW."isBot", 1)
 		ON CONFLICT ("hour", "isBot") DO UPDATE SET "count" = "count" + 1;
 	END`,
 	`CREATE TRIGGER IF NOT EXISTS "MessageLog_hour_delete" AFTER DELETE ON "MessageLog" BEGIN
 		UPDATE "MessageHourStat" SET "count" = "count" - 1
-		WHERE "hour" = (((OLD."id" >> 22) + ${DISCORD_EPOCH}) / 3600000) AND "isBot" = OLD."isBot";
+		WHERE "hour" = ${hourOf('OLD."id"')} AND "isBot" = OLD."isBot";
 	END`,
 ];
 
@@ -129,31 +130,31 @@ export const countMessages = async (prisma: any, filter: StatsFilter): Promise<n
 	return Number(rows[0]?.total ?? 0);
 };
 
-export const countAuthors = async (prisma: any, filter: StatsFilter): Promise<number> => {
-	const rows: { total: unknown }[] = await prisma.$queryRaw`SELECT COUNT(DISTINCT "authorId") AS "total" FROM "MessageLog" ${where(filter, true)}`;
-	return Number(rows[0]?.total ?? 0);
-};
-
-export const countChannels = async (prisma: any, filter: StatsFilter): Promise<number> => {
-	const rows: { total: unknown }[] = await prisma.$queryRaw`SELECT COUNT(DISTINCT "channelId") AS "total" FROM "MessageLog" ${where(filter, true)}`;
-	return Number(rows[0]?.total ?? 0);
-};
-
 export interface Ranked { id: string; count: number; }
 
-export const topAuthors = async (prisma: any, filter: StatsFilter, limit: number, offset = 0): Promise<Ranked[]> => {
+// Statistics are grouped either by author or by channel. The column name comes from this
+// fixed list only, never from user input, so it can be placed into the SQL directly.
+type GroupColumn = 'authorId' | 'channelId';
+
+const countDistinct = (column: GroupColumn) => async (prisma: any, filter: StatsFilter): Promise<number> => {
+	const rows: { total: unknown }[] = await prisma.$queryRaw`
+		SELECT COUNT(DISTINCT ${Prisma.raw('"' + column + '"')}) AS "total" FROM "MessageLog" ${where(filter, true)}`;
+	return Number(rows[0]?.total ?? 0);
+};
+
+// Busiest first; ties are ordered by ID so pages stay stable.
+const rankBy = (column: GroupColumn) => async (prisma: any, filter: StatsFilter, limit: number, offset = 0): Promise<Ranked[]> => {
+	const name = Prisma.raw('"' + column + '"');
 	const rows: { id: unknown; total: unknown }[] = await prisma.$queryRaw`
-		SELECT "authorId" AS "id", COUNT(*) AS "total" FROM "MessageLog" ${where(filter, true)}
-		GROUP BY "authorId" ORDER BY "total" DESC, "authorId" ASC LIMIT ${limit} OFFSET ${offset}`;
+		SELECT ${name} AS "id", COUNT(*) AS "total" FROM "MessageLog" ${where(filter, true)}
+		GROUP BY ${name} ORDER BY "total" DESC, ${name} ASC LIMIT ${limit} OFFSET ${offset}`;
 	return rows.map(row => ({ id: String(row.id), count: Number(row.total) }));
 };
 
-export const topChannels = async (prisma: any, filter: StatsFilter, limit: number, offset = 0): Promise<Ranked[]> => {
-	const rows: { id: unknown; total: unknown }[] = await prisma.$queryRaw`
-		SELECT "channelId" AS "id", COUNT(*) AS "total" FROM "MessageLog" ${where(filter, true)}
-		GROUP BY "channelId" ORDER BY "total" DESC, "channelId" ASC LIMIT ${limit} OFFSET ${offset}`;
-	return rows.map(row => ({ id: String(row.id), count: Number(row.total) }));
-};
+export const countAuthors = countDistinct('authorId');
+export const countChannels = countDistinct('channelId');
+export const topAuthors = rankBy('authorId');
+export const topChannels = rankBy('channelId');
 
 // 1-based position of an author among all authors in the filter (ties share a rank).
 export const authorRank = async (prisma: any, filter: StatsFilter, authorId: string): Promise<{ rank: number; count: number }> => {
@@ -201,6 +202,13 @@ export const getAuthorNames = async (prisma: any, ids: string[]): Promise<Map<st
 // ---------------------------------------------------------------------------
 // Synchronisation state
 // ---------------------------------------------------------------------------
+// Keys of the history scan's saved state.
+export const BACKFILL_KEYS = {
+	status: 'backfill.status',
+	startedAt: 'backfill.startedAt',
+	finishedAt: 'backfill.finishedAt',
+} as const;
+
 export const getState = async (prisma: any, key: string): Promise<string | null> =>
 	(await prisma.messageStatsState.findUnique({ where: { key } }))?.value ?? null;
 

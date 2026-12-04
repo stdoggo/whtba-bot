@@ -8,7 +8,8 @@ export const pingValue = (client: Client, interaction: Pick<ChatInputCommandInte
 	return heartbeat >= 0 ? heartbeat : Math.max(0, now - interaction.createdTimestamp);
 };
 
-export const pingMessage = (ms: number) => 'size oy verenlerden **' + ms + '** kişi inaktif';
+// An in-joke on purpose: the latency in milliseconds is shown as "inactive voters".
+export const inactiveVotersJoke = (latencyMs: number) => 'size oy verenlerden **' + latencyMs + '** kişi inaktif';
 
 export const ping: Command = {
 	name: 'ping',
@@ -17,6 +18,6 @@ export const ping: Command = {
 	ephemeral: () => false,
 	run: async (client: Client, interaction) => {
 		const command = interaction as ChatInputCommandInteraction;
-		await command.editReply({ content: pingMessage(pingValue(client, command)), allowedMentions: { parse: [] } });
+		await command.editReply({ content: inactiveVotersJoke(pingValue(client, command)), allowedMentions: { parse: [] } });
 	},
 };

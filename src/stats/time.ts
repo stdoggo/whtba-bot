@@ -6,7 +6,7 @@
 
 export const DISCORD_EPOCH = 1420070400000;
 const DAY_MS = 86400000;
-const HOUR_MS = 3600000;
+export const HOUR_MS = 3600000;
 
 export type Interval = 'day' | 'week' | 'month' | 'year';
 export type RangePreset = 'today' | '7d' | '30d' | '90d' | '365d' | 'this-week' | 'this-month' | 'this-year' | 'all';
@@ -26,6 +26,18 @@ export const statsTimeZone = (): string => {
 // Snowflakes
 // ---------------------------------------------------------------------------
 export const snowflakeToMs = (id: string | bigint): number => Number((BigInt(id) >> 22n) + BigInt(DISCORD_EPOCH));
+
+// Smallest and largest of a set of snowflakes, or null when there are none.
+export const idBounds = (ids: Iterable<string>): { min: bigint; max: bigint } | null => {
+	let bounds: { min: bigint; max: bigint } | null = null;
+	for (const id of ids) {
+		const value = BigInt(id);
+		if (!bounds) bounds = { min: value, max: value };
+		else if (value < bounds.min) bounds.min = value;
+		else if (value > bounds.max) bounds.max = value;
+	}
+	return bounds;
+};
 
 // Smallest snowflake that can belong to a message sent at or after `ms`.
 export const msToSnowflake = (ms: number): bigint => {
@@ -272,6 +284,19 @@ export interface ResolvedRange {
 
 export class StatsInputError extends Error {}
 
+// Local midnight of the first day up to local midnight after the last day, never past now.
+const rangeBounds = (firstDay: number, lastDay: number, nowMs: number, zone: string) => ({
+	startMs: civilDayStartMs(firstDay, zone),
+	endMs: Math.min(civilDayStartMs(lastDay + 1, zone), nowMs + 1),
+});
+
+// A range of whole local days given by dates; its label shows those dates.
+export const daysRange = (firstDay: number, lastDay: number, nowMs: number, zone: string): ResolvedRange => ({
+	firstDay, lastDay, isAllTime: false, custom: true,
+	label: formatDay(firstDay) + ' – ' + formatDay(lastDay),
+	...rangeBounds(firstDay, lastDay, nowMs, zone),
+});
+
 // User input shown back inside `code`: no backticks, bounded length.
 const quoteInput = (input: string) => input.replace(/`/g, '\'').slice(0, 40);
 
@@ -279,42 +304,51 @@ export const resolveRange = (request: RangeRequest): ResolvedRange => {
 	const { zone, nowMs } = request;
 	const today = civilDayOf(nowMs, zone);
 	const earliest = Math.min(civilDayOf(request.earliestMs, zone), today);
-	let firstDay: number;
-	let lastDay = today;
-	let label: string;
-	let isAllTime = false;
 
 	if (request.from || request.to) {
 		const from = request.from ? parseDateInput(request.from) : null;
 		const to = request.to ? parseDateInput(request.to) : null;
 		if (request.from && !from) throw new StatsInputError('Başlangıç tarihi anlaşılamadı: `' + quoteInput(request.from) + '`. Örnek: 2024-03-15, 15.03.2024, 2024-03 veya 2024.');
 		if (request.to && !to) throw new StatsInputError('Bitiş tarihi anlaşılamadı: `' + quoteInput(request.to) + '`. Örnek: 2024-03-15, 15.03.2024, 2024-03 veya 2024.');
-		firstDay = from ? from.first : earliest;
-		lastDay = Math.min(to ? to.last : today, today);
-		if (firstDay > today) throw new StatsInputError('Başlangıç tarihi gelecekte olamaz.');
-		if (firstDay > lastDay) throw new StatsInputError('Başlangıç tarihi bitiş tarihinden sonra olamaz.');
-		label = formatDay(firstDay) + ' – ' + formatDay(lastDay);
+		const first = from ? from.first : earliest;
+		const last = Math.min(to ? to.last : today, today);
+		if (first > today) throw new StatsInputError('Başlangıç tarihi gelecekte olamaz.');
+		if (first > last) throw new StatsInputError('Başlangıç tarihi bitiş tarihinden sonra olamaz.');
+		return daysRange(first, last, nowMs, zone);
 	}
-	else {
-		const preset = request.preset ?? '30d';
-		label = presetNames[preset];
-		const starts: Record<RangePreset, number> = {
-			'today': today,
-			'7d': today - 6,
-			'30d': today - 29,
-			'90d': today - 89,
-			'365d': today - 364,
-			'this-week': bucketStart(today, 'week'),
-			'this-month': bucketStart(today, 'month'),
-			'this-year': bucketStart(today, 'year'),
-			'all': earliest,
-		};
-		firstDay = starts[preset] ?? starts['30d'];
-		isAllTime = preset === 'all';
-	}
+	const preset = request.preset ?? '30d';
+	const starts: Record<RangePreset, number> = {
+		'today': today,
+		'7d': today - 6,
+		'30d': today - 29,
+		'90d': today - 89,
+		'365d': today - 364,
+		'this-week': bucketStart(today, 'week'),
+		'this-month': bucketStart(today, 'month'),
+		'this-year': bucketStart(today, 'year'),
+		'all': earliest,
+	};
+	const firstDay = starts[preset] ?? starts['30d'];
 	return {
-		firstDay, lastDay, label, isAllTime, custom: Boolean(request.from || request.to),
-		startMs: civilDayStartMs(firstDay, zone),
-		endMs: Math.min(civilDayStartMs(lastDay + 1, zone), nowMs + 1),
+		firstDay, lastDay: today, label: presetNames[preset], isAllTime: preset === 'all', custom: false,
+		...rangeBounds(firstDay, today, nowMs, zone),
 	};
 };
+
+// ---------------------------------------------------------------------------
+// Range tokens: a date range small enough for a button ID
+// ---------------------------------------------------------------------------
+// A preset key, or "d<firstDay>-<lastDay>" for dates the member typed.
+export type RangeToken = RangePreset | `d${number}-${number}`;
+
+export const customRangeToken = (range: Pick<ResolvedRange, 'firstDay' | 'lastDay'>): RangeToken =>
+	`d${range.firstDay}-${range.lastDay}`;
+
+export const parseRangeToken = (token: string): { preset: RangePreset } | { firstDay: number; lastDay: number } => {
+	const custom = token.match(/^d(\d+)-(\d+)$/);
+	if (custom) return { firstDay: Number(custom[1]), lastDay: Number(custom[2]) };
+	return { preset: (token in presetNames ? token : 'all') as RangePreset };
+};
+
+export const isRangeToken = (token: string): token is RangeToken =>
+	token in presetNames || /^d\d+-\d+$/.test(token);

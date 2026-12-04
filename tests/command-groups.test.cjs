@@ -104,11 +104,11 @@ test('days, leaderboard and channels share the same paginated buttons', () => {
 });
 
 test('ping replies publicly to everyone with the latency as inactive voters', async () => {
-  const { pingMessage, pingValue } = require('../src/commands/ping');
+  const { inactiveVotersJoke, pingValue } = require('../src/commands/ping');
   assert.equal(groups.ping.adminOnly, false);
   assert.equal(groups.ping.ephemeral({}), false);
   assert.equal(groups.ping.options, undefined);
-  assert.equal(pingMessage(42), 'size oy verenlerden **42** kişi inaktif');
+  assert.equal(inactiveVotersJoke(42), 'size oy verenlerden **42** kişi inaktif');
   assert.equal(pingValue({ ws: { ping: 41.6 } }, { createdTimestamp: 0 }), 42);
   assert.equal(pingValue({ ws: { ping: -1 } }, { createdTimestamp: 1000 }, 1250), 250, 'falls back to round trip before the first heartbeat');
   let reply;

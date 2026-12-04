@@ -60,7 +60,7 @@ test('automatic links reply without ping, without file uploads/buttons, then sup
     suppressEmbeds: async state => actions.push(['suppress',state])
   };
   const prisma = { serverSettings: { findFirst: async () => ({ settings: { mediaHelper: { enabled: true } } }) } };
-  assert.equal(await handleAutomaticMedia(message, prisma), true);
+  assert.equal((await handleAutomaticMedia(message, prisma)).handled, true);
   assert.deepEqual(actions.map(x => x[0]), ['reply','suppress']);
   assert.deepEqual(actions[0][1].allowedMentions, { parse: [], repliedUser: false });
   assert.equal(actions[0][1].files, undefined);
@@ -78,9 +78,9 @@ test('disabled channels, bot messages and failed replies are handled safely', as
   const prisma = { serverSettings: { findFirst: async () => ({
     settings: { mediaHelper: { enabled: true, allowedChannelIds: [] } }
   }) } };
-  assert.equal(await handleAutomaticMedia(message, prisma), false);
+  assert.equal((await handleAutomaticMedia(message, prisma)).handled, false);
   message.author.bot = true;
-  assert.equal(await handleAutomaticMedia(message, prisma), false);
+  assert.equal((await handleAutomaticMedia(message, prisma)).handled, false);
 
   message.author.bot = false;
   let suppressed = false;
@@ -102,15 +102,15 @@ test('converted WHTBA reply receives reactions only with react-to-bots enabled i
     suppressEmbeds: async () => {}
   });
   const onFixedReply = async (reply, settings) => seen.push({ reply, settings });
-  await handleAutomaticMedia(create(ownChannel), prisma, undefined, onFixedReply);
+  await handleAutomaticMedia(create(ownChannel), prisma, { onConvertedReply: onFixedReply });
   assert.equal(seen.length, 1);
   assert.equal(seen[0].reply.id, '123456789012345676');
   assert.equal(seen[0].settings.reactToBots, true);
   state.reactToBots = false;
-  await handleAutomaticMedia(create(ownChannel), prisma, undefined, onFixedReply);
+  await handleAutomaticMedia(create(ownChannel), prisma, { onConvertedReply: onFixedReply });
   assert.equal(seen.length, 1);
   state.reactToBots = true;
-  await handleAutomaticMedia(create(otherChannel), prisma, undefined, onFixedReply);
+  await handleAutomaticMedia(create(otherChannel), prisma, { onConvertedReply: onFixedReply });
   assert.equal(seen.length, 1);
 });
 
