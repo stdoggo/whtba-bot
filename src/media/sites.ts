@@ -23,11 +23,15 @@ export const mediaLinkFromUrl = (raw: string): MediaLink | null => {
 	const path = url.pathname.toLowerCase();
 	let platform: SupportedSite;
 	let destination: string | undefined;
-	if (['x.com','www.x.com','mobile.x.com','twitter.com','www.twitter.com','mobile.twitter.com'].includes(host)) {
+	// Only posts and videos are converted; profiles, home pages and feeds are left alone.
+	if (['x.com','www.x.com','mobile.x.com','twitter.com','www.twitter.com','mobile.twitter.com'].includes(host) &&
+		/^\/(?:i(?:\/web)?|[^/]+)\/status\/\d+/.test(path)) {
 		platform = 'x'; destination = 'fxtwitter.com';
-	} else if (['reddit.com','www.reddit.com','old.reddit.com','new.reddit.com','m.reddit.com'].includes(host)) {
+	} else if (['reddit.com','www.reddit.com','old.reddit.com','new.reddit.com','m.reddit.com'].includes(host) &&
+		/^\/(?:(?:r|u|user)\/[^/]+\/)?(?:comments\/[^/]+|s\/[^/]+)/.test(path)) {
 		platform = 'reddit'; destination = 'vxreddit.com';
-	} else if (['tiktok.com','www.tiktok.com','m.tiktok.com','vm.tiktok.com','vt.tiktok.com'].includes(host)) {
+	} else if ((['vm.tiktok.com','vt.tiktok.com'].includes(host) && /^\/[\w-]+\/?$/.test(path)) ||
+		(['tiktok.com','www.tiktok.com','m.tiktok.com'].includes(host) && /^\/(?:@[^/]+\/(?:video|photo)\/\d+|t\/[\w-]+)/.test(path))) {
 		platform = 'tiktok';
 		destination = host.startsWith('vm.') ? 'vm.tnktok.com' :
 			host.startsWith('vt.') ? 'vt.tnktok.com' : 'tnktok.com';
@@ -53,11 +57,12 @@ export const mediaLinkFromUrl = (raw: string): MediaLink | null => {
 		platform = 'facebook'; destination = 'facebed.seria.moe';
 	} else if (host === 'fb.watch') {
 		platform = 'facebook'; // Short link: native preview, requires remote redirect to expand.
-	} else if (['vimeo.com','www.vimeo.com','player.vimeo.com'].includes(host)) {
+	} else if (['vimeo.com','www.vimeo.com','player.vimeo.com'].includes(host) && /(?:^|\/)\d+(?:\/|$)/.test(path)) {
 		platform = 'vimeo';
-	} else if (['streamable.com','www.streamable.com'].includes(host)) {
+	} else if (['streamable.com','www.streamable.com'].includes(host) && /^\/(?:[eo]\/)?\w+\/?$/.test(path)) {
 		platform = 'streamable';
-	} else if (['dailymotion.com','www.dailymotion.com','dai.ly'].includes(host)) {
+	} else if ((['dailymotion.com','www.dailymotion.com'].includes(host) && /^\/video\/\w+/.test(path)) ||
+		(host === 'dai.ly' && /^\/\w+\/?$/.test(path))) {
 		platform = 'dailymotion';
 	} else return null;
 	// Drop tracking and share parameters (?s=20, ?igsh=..., ?_t=...) and #fragments.
@@ -106,7 +111,7 @@ export const mediaLabel = (link: MediaLink): string => {
     case 'twitch': id = url.hostname === 'clips.twitch.tv' ? segments[0] : after('clip'); break;
     case 'facebook': id = after('reel','videos','r','v') ?? url.searchParams.get('v') ?? undefined;
       if (!id && url.hostname === 'fb.watch') id = segments[0]; break;
-    case 'vimeo': id = after('video') ?? segments[0]; break;
+    case 'vimeo': id = segments.find(part => /^\d+$/.test(part)); break;
     case 'streamable': id = segments[0]; break;
     case 'dailymotion': id = after('video') ?? (url.hostname === 'dai.ly' ? segments[0] : undefined); break;
   }

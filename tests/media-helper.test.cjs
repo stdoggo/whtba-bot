@@ -35,10 +35,31 @@ test('YouTube Shorts uses the native YouTube player and other video sites keep n
 
 test('only exact domains accepted; duplicate links discarded and original link preserved', () => {
   assert.deepEqual(findMediaLinks('https://x.com.evil.net/a https://fake-tiktok.com/b'), []);
-  const links = findMediaLinks('https://x.com/a, https://x.com/a https://reddit.com/r/a https://vm.tiktok.com/a https://vimeo.com/123');
+  const links = findMediaLinks('https://x.com/a/status/12, https://x.com/a/status/12 https://reddit.com/r/a/comments/b https://vm.tiktok.com/a https://vimeo.com/123');
   assert.equal(links.length, 3);
-  assert.equal(links[0].original, 'https://x.com/a');
-  assert.equal(proxyEmbedLine(links[0]), '[`twitter`](https://fxtwitter.com/a)');
+  assert.equal(links[0].original, 'https://x.com/a/status/12');
+  assert.equal(proxyEmbedLine(links[0]), '[`twitter-12`](https://fxtwitter.com/a/status/12)');
+});
+
+test('profiles, home pages and feeds are not converted; posts and videos are', () => {
+  for (const url of [
+    'https://x.com/a', 'https://x.com/home', 'https://twitter.com/a/likes', 'https://x.com/search?q=a',
+    'https://reddit.com/', 'https://www.reddit.com/r/a', 'https://reddit.com/r/a/top', 'https://reddit.com/user/a',
+    'https://www.tiktok.com/@user', 'https://www.tiktok.com/foryou', 'https://www.tiktok.com/',
+    'https://vimeo.com/', 'https://vimeo.com/user123', 'https://vimeo.com/channels/staffpicks',
+    'https://streamable.com/', 'https://streamable.com/a/b',
+    'https://www.dailymotion.com/', 'https://www.dailymotion.com/user',
+  ]) assert.equal(mediaLinkFromUrl(url), null, url);
+  for (const url of [
+    'https://x.com/a/status/123', 'https://twitter.com/a/status/123/photo/1', 'https://x.com/i/status/123',
+    'https://x.com/i/web/status/123',
+    'https://www.reddit.com/r/a/comments/b/title/', 'https://reddit.com/comments/b', 'https://www.reddit.com/r/a/s/Xy12',
+    'https://www.tiktok.com/@user/video/123', 'https://www.tiktok.com/@user/photo/123', 'https://www.tiktok.com/t/ZTabc/',
+    'https://vm.tiktok.com/abcdef/',
+    'https://vimeo.com/123', 'https://vimeo.com/123/abcdef', 'https://vimeo.com/channels/staffpicks/123',
+    'https://player.vimeo.com/video/123',
+    'https://streamable.com/ab123', 'https://www.dailymotion.com/video/x8abc', 'https://dai.ly/x8abc',
+  ]) assert.ok(mediaLinkFromUrl(url), url);
 });
 
 test('media options ignore old conversion settings and are separate from reaction channels', () => {
@@ -174,8 +195,10 @@ test('post IDs appear after the correct site name on every supported platform', 
 });
 
 test('URLs with no identifiable post number use only the platform name', () => {
-  const link = mediaLinkFromUrl('https://x.com/someuser');
-  assert.equal(proxyEmbedLine(link), '[`twitter`](https://fxtwitter.com/someuser)');
+  const link = mediaLinkFromUrl('https://www.tiktok.com/t/ZTabc/');
+  assert.equal(proxyEmbedLine(link), '[`tiktok`](https://tnktok.com/t/ZTabc/)');
+  assert.equal(proxyEmbedLine(mediaLinkFromUrl('https://vimeo.com/channels/staffpicks/123')),
+    '[`vimeo-123`](https://vimeo.com/channels/staffpicks/123)');
 });
 
 test('Reddit short share links use the share code in the clickable label', () => {

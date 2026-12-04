@@ -174,6 +174,33 @@ const add = (channel, message) => {
 
   await summaryMatchesLog('after catch-up and rescan');
 
+  // A message deleted while its page is being fetched must not be stored afterwards,
+  // in the history scan or in catch-up. The delete event arrives during the fetch.
+  const vanishing = fakeChannel('700', ChannelType.GuildText);
+  for (let i = 0; i < 3; i++) add(vanishing, makeMessage(vanishing, '2022-07-07T12:00:00Z', '7'));
+  const deleteDuringFetch = (channel, victim) => {
+    const fetch = channel.messages.fetch;
+    let done = false;
+    channel.messages.fetch = async options => {
+      const page = await fetch(options);
+      if (!done && page.has(victim.id)) { done = true; await service.forget([victim.id]); }
+      return page;
+    };
+  };
+  deleteDuringFetch(vanishing, vanishing.history[1]);
+  guildChannels.set(vanishing.id, vanishing);
+  guild.channels.cache.set(vanishing.id, vanishing);
+  assert.equal(await service.startBackfill(guild), 'started');
+  for (let i = 0; i < 200 && (await service.getProgress()).running; i++) await new Promise(r => setTimeout(r, 25));
+  assert.equal(await store.countMessages(prisma, { ...everything, channelId: '700' }), 2, 'deleted during the history scan');
+
+  const late = [0, 1, 2].map(() => add(general, makeMessage(general, '2024-03-03T12:00:00Z', '8')));
+  deleteDuringFetch(general, late[0]);
+  await service.onSessionReady(guild);
+  for (let i = 0; i < 200 && (await service.getProgress()).catchUpRunning; i++) await new Promise(r => setTimeout(r, 25));
+  assert.equal(await store.countMessages(prisma, { ...everything, authorId: '8' }), 2, 'deleted during catch-up');
+  await summaryMatchesLog('after deletes during fetch');
+
   // A summary that drifted (e.g. triggers missing while rows changed) is rebuilt at startup.
   await prisma.$executeRawUnsafe('UPDATE "MessageHourStat" SET "count" = "count" + 5');
   await store.prepareStatsDatabase(prisma);

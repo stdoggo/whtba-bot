@@ -29,6 +29,8 @@ const WATERMARK_FLUSH_MS = 30000;
 const BACKFILL_CONCURRENCY = 3;
 const PAGE = 100;
 const FLUSH_RETRY_MS = 5000;
+// How long a deleted message ID is remembered; longer than any page fetch with retries.
+const DELETED_MEMORY_MS = 10 * 60 * 1000;
 
 const RETRY_DELAYS = [2000, 5000, 15000];
 
@@ -94,6 +96,9 @@ export class MessageStatsService {
 	private savedNames = new Map<string, string>();
 	private flushTimer: NodeJS.Timeout | null = null;
 	private flushChain: Promise<void> = Promise.resolve();
+	// Deleted message IDs (with expiry time), so a history or catch-up page fetched
+	// before the delete event cannot store them again.
+	private recentlyDeleted = new Map<string, number>();
 
 	// Gap tracking
 	private session = 0;
@@ -134,6 +139,9 @@ export class MessageStatsService {
 
 	async forget(ids: string[]) {
 		if (!ids.length) return;
+		const now = Date.now();
+		for (const [id, expires] of this.recentlyDeleted) if (expires <= now) this.recentlyDeleted.delete(id);
+		for (const id of ids) this.recentlyDeleted.set(id, now + DELETED_MEMORY_MS);
 		const removed = new Set(ids);
 		this.queue = this.queue.filter(row => !removed.has(row.id));
 		await this.flushChain;
@@ -335,7 +343,11 @@ export class MessageStatsService {
 			const name = authorDisplayName(message);
 			if (name && !names.has(row.authorId) && !this.savedNames.has(row.authorId)) names.set(row.authorId, name);
 		}
-		await insertMessages(this.prisma, rows);
+		const kept = rows.filter(row => !this.recentlyDeleted.has(row.id));
+		await insertMessages(this.prisma, kept);
+		// A delete that arrived while the rows were being inserted may have run first.
+		const deleted = kept.filter(row => this.recentlyDeleted.has(row.id)).map(row => row.id);
+		if (deleted.length) await deleteMessages(this.prisma, deleted);
 		await saveAuthorNames(this.prisma, [...names].map(([id, name]) => ({ id, name })), false);
 	}
 

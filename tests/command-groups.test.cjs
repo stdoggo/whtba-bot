@@ -95,6 +95,8 @@ test('days, leaderboard and channels share the same paginated buttons', () => {
   }
   assert.equal(stats.isStatsComponent('whtba:reaction-channels:add'), false);
   assert.equal(stats.parseListId('whtba:pg:x:0:0:0:0:1:next'), null);
+  // A hand-made range whose first day is after its last day falls back to all time.
+  assert.equal(stats.parseListId('whtba:pg:c:0:d99999-1:0:0:1001:x').range, 'all');
   // Buttons on messages posted before this change keep working.
   const legacy = 'whtba:topdays:3:12345678901234567890:0:1:98765432109876543210:next';
   assert.equal(stats.isStatsComponent(legacy), true);

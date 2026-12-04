@@ -6,7 +6,7 @@ A self-hosted Discord bot for social media previews, like/dislike reactions and 
 
 ### Link conversion
 
-Social media links are answered with a link that Discord previews properly, and the original preview is hidden. Tracking parameters are removed.
+Links to social media posts and videos are answered with a link that Discord previews properly, and the original preview is hidden. Tracking parameters are removed.
 
 | Platform | Converted to |
 |---|---|

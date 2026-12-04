@@ -39,10 +39,15 @@ export const idBounds = (ids: Iterable<string>): { min: bigint; max: bigint } | 
 	return bounds;
 };
 
-// Smallest snowflake that can belong to a message sent at or after `ms`.
+// SQLite stores IDs as signed 64-bit integers; larger values make the query fail.
+const MAX_SNOWFLAKE = (1n << 63n) - 1n;
+
+// Smallest snowflake that can belong to a message sent at or after `ms`. Times past
+// what a signed 64-bit snowflake can hold (September 2084) give the largest ID.
 export const msToSnowflake = (ms: number): bigint => {
 	const offset = Math.max(0, Math.floor(ms) - DISCORD_EPOCH);
-	return BigInt(offset) << 22n;
+	const id = BigInt(offset) << 22n;
+	return id > MAX_SNOWFLAKE ? MAX_SNOWFLAKE : id;
 };
 
 // ---------------------------------------------------------------------------
@@ -344,11 +349,16 @@ export type RangeToken = RangePreset | `d${number}-${number}`;
 export const customRangeToken = (range: Pick<ResolvedRange, 'firstDay' | 'lastDay'>): RangeToken =>
 	`d${range.firstDay}-${range.lastDay}`;
 
-export const parseRangeToken = (token: string): { preset: RangePreset } | { firstDay: number; lastDay: number } => {
-	const custom = token.match(/^d(\d+)-(\d+)$/);
-	if (custom) return { firstDay: Number(custom[1]), lastDay: Number(custom[2]) };
-	return { preset: (token in presetNames ? token : 'all') as RangePreset };
+// Button IDs can be crafted by hand: a custom range must run forwards.
+const customDays = (token: string) => {
+	const custom = token.match(/^d(\d{1,7})-(\d{1,7})$/);
+	if (!custom) return null;
+	const firstDay = Number(custom[1]), lastDay = Number(custom[2]);
+	return firstDay <= lastDay ? { firstDay, lastDay } : null;
 };
 
+export const parseRangeToken = (token: string): { preset: RangePreset } | { firstDay: number; lastDay: number } =>
+	customDays(token) ?? { preset: (token in presetNames ? token : 'all') as RangePreset };
+
 export const isRangeToken = (token: string): token is RangeToken =>
-	token in presetNames || /^d\d+-\d+$/.test(token);
+	token in presetNames || customDays(token) !== null;

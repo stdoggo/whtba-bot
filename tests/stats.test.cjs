@@ -14,6 +14,20 @@ test('snowflakes convert to and from timestamps', () => {
   assert.equal(time.msToSnowflake(0), 0n);
 });
 
+test('snowflakes never leave the 64-bit range the database stores', () => {
+  const max = (1n << 63n) - 1n;
+  for (const ms of [Date.parse('2100-01-01'), Date.parse('9999-12-31'), 1e15]) {
+    assert.ok(time.msToSnowflake(ms) <= max, String(ms));
+  }
+});
+
+test('custom range tokens need a first day on or before the last day', () => {
+  assert.equal(time.isRangeToken('d19000-19010'), true);
+  assert.equal(time.isRangeToken('d19000-19000'), true);
+  assert.equal(time.isRangeToken('d99999-1'), false);
+  assert.deepEqual(time.parseRangeToken('d99999-1'), { preset: 'all' });
+});
+
 test('local days follow the statistics time zone, not UTC', () => {
   // 22:30 UTC on 31 Dec is already 1 Jan in Istanbul (UTC+3).
   assert.equal(time.civilDayOf(Date.parse('2023-12-31T22:30:00Z'), zone), day(2024, 1, 1));
