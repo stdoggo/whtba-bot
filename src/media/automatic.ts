@@ -2,7 +2,7 @@ import { Message } from 'discord.js';
 import { getServerSettings } from '../queries/get-server-settings';
 import { getChannelSettings } from '../queries/get-channel-settings';
 import { MediaHelperSettings, defaultMediaHelperSettings, mediaHelperSettings, mediaEnabledInChannel, messageLinksEnabled } from './settings';
-import { MessageLink, MessagePreview, resolveMessagePreviews } from './message-links';
+import { MessageLink, MessagePreview, hasOtherLinks, resolveMessagePreviews } from './message-links';
 import { suppressOriginalEmbeds } from './suppress';
 import { findMediaLinks, MediaLink, proxyEmbedLine } from './sites';
 import { isReactionChannelAllowed } from '../settings/reaction-channels';
@@ -15,12 +15,16 @@ export interface AutomaticMediaOptions {
 	// Discord message links found in the message (see findMessageLinks).
 	messageLinks?: MessageLink[];
 	resolvePreviews?: (message: Message, links: MessageLink[]) => Promise<MessagePreview[]>;
+	// Receives the reply when it holds message link previews, so the caller can remove
+	// it if the original message is deleted afterwards.
+	onPreviewReply?: (reply: Message) => void;
 }
 
-// Media-only channels delete messages without attachments, so a preview reply would
-// be left pointing at a deleted message.
+// Media-only channels delete messages without attachments or a qualifying link preview.
+// When that is certain, no preview is sent; otherwise the caller removes the preview if
+// the message is deleted after all.
 const removedAsTextOnly = async (message: Message, prisma: any): Promise<boolean> => {
-	if (message.attachments?.size) return false;
+	if (message.attachments?.size || hasOtherLinks(message.content)) return false;
 	try {
 		const record = await getChannelSettings(message.channelId, prisma);
 		return Boolean(record?.settings?.isTextForbidden);
@@ -60,6 +64,7 @@ export const handleAutomaticMedia = async (
 		embeds: previews.map(preview => preview.embed),
 		allowedMentions: { parse: [], repliedUser: false },
 	});
+	if (previews.length) options.onPreviewReply?.(reply);
 	// Message link previews have no original embed to replace and get no votes.
 	if (!links.length) return true;
 	// Hide the original preview right away; reactions below can take a few seconds.

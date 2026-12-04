@@ -85,13 +85,19 @@ discordClient.on(Events.MessageCreate, (message: any) => {
 	const links = findMediaLinks(message.content ?? '');
 	const messageLinks = findMessageLinks(message.content ?? '', allowedGuildId);
 	if (links.length || messageLinks.length) {
+		let previewReply: { delete: () => Promise<unknown> } | undefined;
 		void handleAutomaticMedia(message, prismaClient, links, async (reply, settings) => {
 			await processInitialReactions(reply, settings);
 			await registerMessage(getMessageParams(reply.channel.id, reply.guild!.id, reply.author.id, reply), prismaClient);
-		}, { messageLinks }).then(processed => {
+		}, { messageLinks, onPreviewReply: reply => { previewReply = reply; } }).then(async processed => {
 			// A converted media link replaces the message's own handling; a message link
 			// preview does not, so reactions and media-only channel rules still apply.
-			if (!processed || !links.length) return processMessage(discordClient, message, prismaClient);
+			if (processed && links.length) return;
+			const outcome = await processMessage(discordClient, message, prismaClient);
+			// The message was removed as text-only: do not leave its preview behind.
+			if (outcome === 'deleted' && previewReply) {
+				await previewReply.delete().catch(error => console.warn('Could not delete preview reply:', error));
+			}
 		}).catch(error => console.error('Media preview handler:', error));
 		return;
 	}
@@ -109,34 +115,45 @@ discordClient.on(Events.MessageBulkDelete, (messages, channel) => {
 });
 
 // Slash commands and reaction-channel selector.
+// Event listeners must never reject: Node exits on an unhandled rejection, which would
+// take the bot offline for something as common as an expired interaction.
 discordClient.on(Events.InteractionCreate, async interaction => {
 	if (interaction.guildId !== allowedGuildId) return;
-	if (interaction.isChatInputCommand()) {
-		await processCommand(discordClient, interaction);
+	try {
+		if (interaction.isChatInputCommand()) {
+			await processCommand(discordClient, interaction);
+		}
+		else if ((interaction.isChannelSelectMenu() || interaction.isButton()) &&
+			isSelectChannelsComponent(interaction.customId)) {
+			await processSelectChannelsComponent(interaction);
+		}
+		else if (interaction.isButton() && isStatsComponent(interaction.customId)) {
+			await processStatsComponent(interaction);
+		}
 	}
-	else if ((interaction.isChannelSelectMenu() || interaction.isButton()) &&
-		isSelectChannelsComponent(interaction.customId)) {
-		await processSelectChannelsComponent(interaction);
-	}
-	else if (interaction.isButton() && isStatsComponent(interaction.customId)) {
-		await processStatsComponent(interaction);
+	catch (error) {
+		console.error('Interaction handler:', error);
 	}
 });
 
 // Reactions
 discordClient.on(Events.MessageReactionAdd, async (reaction: MessageReaction | PartialMessageReaction, user: User | PartialUser) => {
 	if (reaction.message.guildId !== allowedGuildId) return;
-	await processReaction(discordClient, reaction, true, user, prismaClient);
+	await processReaction(discordClient, reaction, true, user, prismaClient)
+		.catch(error => console.error('Reaction handler:', error));
 });
 
 // Reactions
 discordClient.on(Events.MessageReactionRemove, async (reaction: MessageReaction | PartialMessageReaction, user: User | PartialUser) => {
 	if (reaction.message.guildId !== allowedGuildId) return;
-	await processReaction(discordClient, reaction, false, user, prismaClient);
+	await processReaction(discordClient, reaction, false, user, prismaClient)
+		.catch(error => console.error('Reaction handler:', error));
 });
 
 // Importing command definitions must not start a second bot connection.
 if (require.main === module) {
+	// Last line of defence: log a stray rejection instead of letting Node exit.
+	process.on('unhandledRejection', error => console.error('Unhandled rejection:', error));
 	discordClient.login(process.env.DISCORD_BOT_TOKEN);
 	const shutdown = async () => {
 		try {

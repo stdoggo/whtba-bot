@@ -41,6 +41,11 @@ export const findMessageLinks = (content: string, guildId: string): MessageLink[
 const isVideo = (name: string | null | undefined, contentType: string | null | undefined) =>
 	Boolean(contentType?.startsWith('video/')) || /\.(mp4|webm|mov|m4v)$/i.test(name ?? '');
 
+// True when the text has a link that is not a Discord message link (for example a
+// YouTube link whose own preview can keep the message in a media-only channel).
+export const hasOtherLinks = (content: string): boolean =>
+	/https?:\/\/\S+/i.test((content || '').replace(MESSAGE_LINK, ''));
+
 const isImage = (name: string | null | undefined, contentType: string | null | undefined) =>
 	Boolean(contentType?.startsWith('image/')) || /\.(png|jpe?g|gif|webp)$/i.test(name ?? '');
 

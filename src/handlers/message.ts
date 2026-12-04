@@ -1,10 +1,8 @@
 import { Attachment, Embed, Message, PartialMessage, TextChannel } from 'discord.js';
-import { createUser } from '../queries/create-user';
 import { getChannelSettings } from '../queries/get-channel-settings';
 import { getServerSettings } from '../queries/get-server-settings';
 import { isReactionChannelAllowed } from '../settings/reaction-channels';
 import { isReactionAuthorAllowed } from '../settings/bot-reactions';
-import { getUserLocal } from '../queries/get-user-local';
 import { isValidEnvironment, processInitialReactions } from '../utils';
 import { RegisterMessageParams, registerMessage } from '../queries/register-message';
 
@@ -20,7 +18,21 @@ export const shouldWarnChannel = (channelId: string, now = Date.now()): boolean 
 	return true;
 };
 
-export const processMessage = async (client: any, m: Message | PartialMessage, prisma: any) => {
+const EMBED_WAIT_MS = 3000;
+const EMBED_POLL_MS = 250;
+
+// Discord adds link previews a moment after the message is created. discord.js updates
+// the cached message when that MESSAGE_UPDATE arrives, so waiting on the object is
+// enough; no extra API request is needed.
+export const waitForEmbeds = async (message: Message | PartialMessage, timeoutMs = EMBED_WAIT_MS): Promise<void> => {
+	const until = Date.now() + timeoutMs;
+	while (!message.embeds?.length && Date.now() < until) {
+		await new Promise(resolve => setTimeout(resolve, EMBED_POLL_MS));
+	}
+};
+
+// Returns 'deleted' when the message was removed under the channel's media-only rule.
+export const processMessage = async (client: any, m: Message | PartialMessage, prisma: any): Promise<'deleted' | undefined> => {
 	let message = m;
 	if(!message?.guild?.id) message = await message.fetch();
 
@@ -46,23 +58,19 @@ export const processMessage = async (client: any, m: Message | PartialMessage, p
 	const serverId = message?.guild?.id;
 	const userId = message?.author?.id;
 
-	const all = [
-		getUserLocal(userId, serverId, prisma),
+	const [channelRecord, serverRecord] = await Promise.all([
 		getChannelSettings(channelId, prisma),
 		getServerSettings(serverId, prisma),
-	];
-	const results = await Promise.all(all);
-	const userExists = results[0];
-	const isTextForbidden = results[1]?.settings?.isTextForbidden ?? 0;
-	const allowEmbedReactionsChannel = Number(results[1]?.settings?.allowEmbedReactions ?? 0) ?? 0;
-	const allowEmbedReactionsServer = Number(results[2]?.settings?.allowEmbedReactions ?? 0) ?? 0;
+	]);
+	const isTextForbidden = channelRecord?.settings?.isTextForbidden ?? 0;
+	const allowEmbedReactionsChannel = Number(channelRecord?.settings?.allowEmbedReactions ?? 0);
+	const allowEmbedReactionsServer = Number(serverRecord?.settings?.allowEmbedReactions ?? 0);
 
 	let isReactableEmbed = false;
 
-	// Messages that have embeds won't have embed array populated on a create event. A 3 second grace period followed by a fetch will populate the embed array.
+	// Link previews are not part of the create event; wait for Discord to add them.
 	if(message.content && !message?.embeds?.length && (allowEmbedReactionsChannel || allowEmbedReactionsServer) && containsUrl(message.content)) {
-		await new Promise(r => setTimeout(r, 2000));
-		message = await message.fetch();
+		await waitForEmbeds(message);
 	}
 	if (message?.embeds?.length) {
 		switch(allowEmbedReactionsChannel) {
@@ -97,23 +105,21 @@ export const processMessage = async (client: any, m: Message | PartialMessage, p
 	}
 
 	if(isTextForbidden && !isReactableEmbed && !message.attachments.first()) {
-		try {
-			message?.delete();
-		}
-		catch (error) {
-			console.log(error);
-		}
-		return;
+		await message.delete().catch((error: unknown) => console.warn('Could not delete text-only message ' + message.id + ':', error));
+		return 'deleted';
 	}
 
-	if(!userExists && message?.author?.username) {
-		await createUser(userId, serverId, message?.author?.username, prisma);
-	}
 	if ((isReactableEmbed || message.attachments.first()) &&
-		isReactionChannelAllowed(results[2]?.settings, channelId)) {
-		await processInitialReactions(message, results[2]?.settings);
-		registerMessage(getMessageParams(channelId, serverId, userId, message), prisma);
+		isReactionChannelAllowed(serverRecord?.settings, channelId)) {
+		await processInitialReactions(message, serverRecord?.settings);
+		try {
+			await registerMessage(getMessageParams(channelId, serverId, userId, message), prisma);
+		}
+		catch (error) {
+			console.error('Could not save media message ' + message.id + ':', error);
+		}
 	}
+	return undefined;
 };
 
 export const getMessageParams = (channelId: string, serverId: string, userId: string, message: Message | PartialMessage) => {

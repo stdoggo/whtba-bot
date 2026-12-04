@@ -42,12 +42,12 @@ export const processReaction = async (client: Client, reaction: MessageReaction 
 		const reactionEmojiExtraction = r?.emoji?.id?.match(numberExtractRegex);
 		if (reactionEmojiExtraction?.length) {
 			const reactionEmojiId = reactionEmojiExtraction[0];
-			emojiSubmissionHandler(added, reactionEmojiId, dislikeEmojiExtraction, likeEmojiExtraction, params, prisma);
+			await emojiSubmissionHandler(added, reactionEmojiId, dislikeEmojiExtraction, likeEmojiExtraction, params, prisma);
 		}
 	}
 	else if (r?.emoji?.name) {
 		const emojiName = r?.emoji?.name;
-		emojiSubmissionHandler(added, emojiName, dislikeReaction, likeReaction, params, prisma);
+		await emojiSubmissionHandler(added, emojiName, dislikeReaction, likeReaction, params, prisma);
 	}
 	return;
 
@@ -56,30 +56,28 @@ export const processReaction = async (client: Client, reaction: MessageReaction 
 	// console.log("Count: " reaction.message.reactions.cache.get(reaction.emoji.name).count);
 };
 
-const emojiSubmissionHandler = (added: boolean, emojiStr: string, dislike: string, like: string, params: RegisterMessageParams, prisma: any) => {
-	switch (added) {
-		case true:
-			if (emojiStr === like) {
-				likeAdd(params, prisma);
-			}
-			else if (emojiStr === dislike) {
-				dislikeAdd(params, prisma);
-			}
-			else {
-				registerMessage(params, prisma);
-			}
-			break;
-		default:
-			if (emojiStr === like) {
-				likeRemove(params, prisma);
-			}
-			else if (emojiStr === dislike) {
-				dislikeRemove(params, prisma);
-			}
-			else {
-				registerMessage(params, prisma);
-			}
-			break;
-	}
+type CountWrite = (params: RegisterMessageParams, prisma: any) => Promise<unknown>;
 
+// Two reactions on a new message can both try to create its row; the loser gets a
+// unique-constraint error (P2002) and simply runs again as an update. Other errors are
+// logged: an unhandled rejection would stop the whole bot.
+const saveCount = async (write: CountWrite, params: RegisterMessageParams, prisma: any): Promise<void> => {
+	try {
+		await write(params, prisma);
+	}
+	catch (error) {
+		try {
+			if ((error as { code?: string })?.code !== 'P2002') throw error;
+			await write(params, prisma);
+		}
+		catch (finalError) {
+			console.error('Reaction count could not be saved for message ' + params.messageId + ':', finalError);
+		}
+	}
+};
+
+const emojiSubmissionHandler = (added: boolean, emojiStr: string, dislike: string, like: string, params: RegisterMessageParams, prisma: any) => {
+	if (emojiStr === like) return saveCount(added ? likeAdd : likeRemove, params, prisma);
+	if (emojiStr === dislike) return saveCount(added ? dislikeAdd : dislikeRemove, params, prisma);
+	return saveCount(registerMessage, params, prisma);
 };

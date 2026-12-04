@@ -201,3 +201,16 @@ test('no preview in media-only channels when the message will be deleted', async
   assert.deepEqual(await run(false), { handled: true, replies: 1 });
   assert.deepEqual(await run(true, new Collection([['1', { name: 'a.png' }]])), { handled: true, replies: 1 }, 'a message with media is kept, so it can be previewed');
 });
+
+test('a media-only channel still gets the preview when another link may keep the message', async () => {
+  const content = 'https://www.youtube.com/watch?v=abc ' + link(C1, M1);
+  const prisma = {
+    serverSettings: { findFirst: async () => ({ settings: { mediaHelper: { enabled: true } } }) },
+    channelSettings: { findFirst: async () => ({ settings: { isTextForbidden: true } }) },
+  };
+  const actions = [];
+  const handled = await handleAutomaticMedia({ ...sourceMessage(content, actions), attachments: new Collection() }, prisma, [], undefined,
+    { messageLinks: findMessageLinks(content, guild), resolvePreviews: fakePreviews });
+  assert.equal(handled, true);
+  assert.equal(actions.length, 1);
+});
