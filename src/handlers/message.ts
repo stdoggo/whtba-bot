@@ -8,7 +8,18 @@ import { getUserLocal } from '../queries/get-user-local';
 import { isValidEnvironment, processInitialReactions } from '../utils';
 import { RegisterMessageParams, registerMessage } from '../queries/register-message';
 
-const urlRegex = /(?:(?:https?|ftp|file):\/\/|www\.|ftp\.)(?:\([-A-Z0-9+&@#/%=~_|$?!:,.]*\)|[-A-Z0-9+&@#/%=~_|$?!:,.])*(?:\([-A-Z0-9+&@#/%=~_|$?!:,.]*\)|[A-Z0-9+&@#/%=~_|$])/igm;
+// No /g flag: a global regex keeps lastIndex between .test() calls.
+const urlRegex = /(?:(?:https?|ftp|file):\/\/|www\.|ftp\.)(?:\([-A-Z0-9+&@#/%=~_|$?!:,.]*\)|[-A-Z0-9+&@#/%=~_|$?!:,.])*(?:\([-A-Z0-9+&@#/%=~_|$?!:,.]*\)|[A-Z0-9+&@#/%=~_|$])/im;
+export const containsUrl = (text: string): boolean => urlRegex.test(text);
+const WARNING_INTERVAL_MS = 3600000;
+const lastWarning = new Map<string, number>();
+export const shouldWarnChannel = (channelId: string, now = Date.now()): boolean => {
+	const last = lastWarning.get(channelId);
+	if (last !== undefined && now - last < WARNING_INTERVAL_MS) return false;
+	lastWarning.set(channelId, now);
+	return true;
+};
+
 export const processMessage = async (client: any, m: Message | PartialMessage, prisma: any) => {
 	let message = m;
 	if(!message?.guild?.id) message = await message.fetch();
@@ -23,7 +34,11 @@ export const processMessage = async (client: any, m: Message | PartialMessage, p
 
 	const v = await isValidEnvironment(message?.guild?.id);
 	if (v?.pointOfFailure) {
-		client.channels.cache.get(message.channel.id).send(v.pointOfFailure + '\nYardım için sunucu yöneticisine başvur.');
+		// Not set up yet: tell the channel once an hour instead of answering every message.
+		if (shouldWarnChannel(message.channel.id)) {
+			await message.channel.send(v.pointOfFailure + '\nYardım için sunucu yöneticisine başvur.')
+				.catch((error: unknown) => console.warn('Setup warning could not be sent:', error));
+		}
 		return;
 	}
 
@@ -45,7 +60,7 @@ export const processMessage = async (client: any, m: Message | PartialMessage, p
 	let isReactableEmbed = false;
 
 	// Messages that have embeds won't have embed array populated on a create event. A 3 second grace period followed by a fetch will populate the embed array.
-	if(message.content && !message?.embeds?.length && (allowEmbedReactionsChannel || allowEmbedReactionsServer) && urlRegex.test(message.content)) {
+	if(message.content && !message?.embeds?.length && (allowEmbedReactionsChannel || allowEmbedReactionsServer) && containsUrl(message.content)) {
 		await new Promise(r => setTimeout(r, 2000));
 		message = await message.fetch();
 	}

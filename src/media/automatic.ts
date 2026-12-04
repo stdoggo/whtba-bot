@@ -1,5 +1,6 @@
 import { Message } from 'discord.js';
 import { getServerSettings } from '../queries/get-server-settings';
+import { getChannelSettings } from '../queries/get-channel-settings';
 import { MediaHelperSettings, defaultMediaHelperSettings, mediaHelperSettings, mediaEnabledInChannel, messageLinksEnabled } from './settings';
 import { MessageLink, MessagePreview, resolveMessagePreviews } from './message-links';
 import { suppressOriginalEmbeds } from './suppress';
@@ -15,6 +16,19 @@ export interface AutomaticMediaOptions {
 	messageLinks?: MessageLink[];
 	resolvePreviews?: (message: Message, links: MessageLink[]) => Promise<MessagePreview[]>;
 }
+
+// Media-only channels delete messages without attachments, so a preview reply would
+// be left pointing at a deleted message.
+const removedAsTextOnly = async (message: Message, prisma: any): Promise<boolean> => {
+	if (message.attachments?.size) return false;
+	try {
+		const record = await getChannelSettings(message.channelId, prisma);
+		return Boolean(record?.settings?.isTextForbidden);
+	}
+	catch {
+		return false;
+	}
+};
 
 export const handleAutomaticMedia = async (
 	message: Message,
@@ -36,7 +50,7 @@ export const handleAutomaticMedia = async (
 		// Existing servers with unavailable settings still use all-channel defaults.
 		console.warn('Media settings unavailable, using defaults:', error);
 	}
-	const previews = messageLinks.length && messageLinksEnabled(preferences)
+	const previews = messageLinks.length && messageLinksEnabled(preferences) && !await removedAsTextOnly(message, prisma)
 		? await (options.resolvePreviews ?? resolveMessagePreviews)(message, messageLinks)
 		: [];
 	if (!links.length && !previews.length) return false;

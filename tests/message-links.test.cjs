@@ -184,3 +184,20 @@ test('videos are named in the preview without a link; the reply holds only the m
   });
   assert.equal(actions[0][1].content, link(C1, M1));
 });
+
+test('no preview in media-only channels when the message will be deleted', async () => {
+  const messageLinks = findMessageLinks(link(C1, M1), guild);
+  const prisma = (textForbidden) => ({
+    serverSettings: { findFirst: async () => ({ settings: { mediaHelper: { enabled: true } } }) },
+    channelSettings: { findFirst: async () => ({ settings: { isTextForbidden: textForbidden } }) },
+  });
+  const run = async (textForbidden, attachments = new Collection()) => {
+    const actions = [];
+    const message = { ...sourceMessage(link(C1, M1), actions), attachments };
+    const handled = await handleAutomaticMedia(message, prisma(textForbidden), [], undefined, { messageLinks, resolvePreviews: fakePreviews });
+    return { handled, replies: actions.length };
+  };
+  assert.deepEqual(await run(true), { handled: false, replies: 0 });
+  assert.deepEqual(await run(false), { handled: true, replies: 1 });
+  assert.deepEqual(await run(true, new Collection([['1', { name: 'a.png' }]])), { handled: true, replies: 1 }, 'a message with media is kept, so it can be previewed');
+});

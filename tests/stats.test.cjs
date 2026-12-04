@@ -168,3 +168,19 @@ test('invalid date errors do not echo backticks', () => {
   assert.throws(() => time.resolveRange({ from: '`@everyone`', nowMs: Date.now(), earliestMs: 0, zone: 'UTC' }),
     error => !error.message.includes('`@everyone`') && error.message.includes("'@everyone'"));
 });
+
+test('hourly folding matches the per-hour reference in every kind of time zone', () => {
+  const zones = ['Europe/Istanbul', 'Europe/Berlin', 'America/New_York', 'Asia/Kolkata', 'Asia/Kathmandu', 'Australia/Lord_Howe', 'UTC'];
+  // Every hour across two years, which covers several daylight-saving switches.
+  const start = Math.floor(Date.parse('2023-01-01T00:00:00Z') / 3600000);
+  const hours = new Map();
+  for (let h = start; h < start + 2 * 366 * 24; h++) hours.set(h, (h % 7) + 1);
+  for (const zone of zones) {
+    const expected = new Map();
+    for (const [hour, count] of hours) {
+      const day = time.civilDayOf(hour * 3600000, zone);
+      expected.set(day, (expected.get(day) ?? 0) + count);
+    }
+    assert.deepEqual(time.hoursToDays(hours, zone), expected, zone);
+  }
+});

@@ -7,7 +7,6 @@ import { registerMessage } from './queries/register-message';
 import { findMediaLinks } from './media/sites';
 import { handleAutomaticMedia } from './media/automatic';
 import { findMessageLinks } from './media/message-links';
-import { isWatchedForSuppression, recheckSuppression } from './media/suppress';
 import { processLoad } from './handlers/load';
 import { processCommand } from './handlers/command';
 import { processReaction } from './handlers/reactions';
@@ -97,12 +96,6 @@ discordClient.on(Events.MessageCreate, (message: any) => {
 		return;
 	}
 	void processMessage(discordClient, message, prismaClient).catch(error => console.error('Message handler:', error));
-});
-
-// Discord adds link previews in a later update; re-hide them on converted messages.
-discordClient.on(Events.MessageUpdate, (_old, updated) => {
-	if (updated.guildId !== allowedGuildId || !isWatchedForSuppression(updated.id)) return;
-	recheckSuppression(updated).catch(error => console.error('Embed re-suppress:', error));
 });
 
 discordClient.on(Events.MessageDelete, message => {

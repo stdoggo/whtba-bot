@@ -258,7 +258,7 @@ const userStats = async (command: ChatInputCommandInteraction, guild: Guild) => 
 		.addFields(
 			{ name: 'Toplam mesaj', value: formatNumber(series.total), inline: true },
 			{ name: 'Sıralama', value: rank.rank ? '#' + rank.rank + ' / ' + formatNumber(authors) : '—', inline: true },
-			{ name: 'Sunucu payı', value: percent(series.total, serverTotal), inline: true },
+			{ name: channel ? 'Kanal payı' : 'Sunucu payı', value: percent(series.total, serverTotal), inline: true },
 			{ name: 'Ortalama / ' + unit, value: formatNumber(Math.round(series.total / Math.max(series.starts.length, 1))), inline: true },
 			{
 				name: 'En yoğun ' + unit,

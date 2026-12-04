@@ -121,9 +121,20 @@ export const bucketStarts = (firstDay: number, lastDay: number, interval: Interv
 
 // Folds UTC hour buckets (as returned by the database) into local civil days.
 export const hoursToDays = (hours: Map<number, number>, zone: string): Map<number, number> => {
+	// Intl formatting is slow, so the zone offset is looked up once per UTC day. If the
+	// offset changes during that day (daylight saving), those hours are looked up one by one.
+	const offsets = new Map<number, number | null>();
 	const days = new Map<number, number>();
 	for (const [hour, count] of hours) {
-		const day = civilDayOf(hour * HOUR_MS, zone);
+		const ms = hour * HOUR_MS;
+		const utcDay = Math.floor(ms / DAY_MS);
+		let offset = offsets.get(utcDay);
+		if (offset === undefined) {
+			const first = zoneOffsetMs(utcDay * DAY_MS, zone);
+			offset = first === zoneOffsetMs((utcDay + 1) * DAY_MS - HOUR_MS, zone) ? first : null;
+			offsets.set(utcDay, offset);
+		}
+		const day = offset === null ? civilDayOf(ms, zone) : Math.floor((ms + offset) / DAY_MS);
 		days.set(day, (days.get(day) ?? 0) + count);
 	}
 	return days;
