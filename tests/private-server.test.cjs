@@ -12,6 +12,11 @@ test('event routing processes only the configured private server, without loggin
       [name]: async (...args) => { calls.push({ name, args }); }
     } };
   }
+  const banChecks = [];
+  const banned = require.resolve('../src/handlers/banned-reactions');
+  require.cache[banned] = { id: banned, filename: banned, loaded: true, exports: {
+    removeBannedReaction: async reaction => { banChecks.push(reaction.message.guildId); return false; },
+  } };
   const { Client, Events } = require('discord.js');
   const originalLogin = Client.prototype.login;
   let logins = 0;
@@ -24,10 +29,12 @@ test('event routing processes only the configured private server, without loggin
       discordClient.emit(Events.MessageReactionAdd, { message: { guildId: id } }, {});
       discordClient.emit(Events.MessageReactionRemove, { message: { guildId: id } }, {});
     }
+    await new Promise(resolve => setImmediate(resolve)); // reactions first check /ban-reaction
     assert.equal(logins, 0);
+    assert.deepEqual(banChecks, [guild], 'banned reactions are checked only in the private server');
     assert.deepEqual(calls.map(call => call.name), ['processMessage', 'processCommand', 'processReaction', 'processReaction']);
-    assert.equal(calls[2].args[2], true);
-    assert.equal(calls[3].args[2], false);
+    // One reaction was added and one removed; the add waits for the ban check.
+    assert.deepEqual(calls.slice(2).map(call => call.args[2]).sort(), [false, true]);
   } finally {
     Client.prototype.login = originalLogin;
     await discordClient.destroy();

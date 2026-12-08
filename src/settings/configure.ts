@@ -22,6 +22,7 @@ export interface ServerSettings {
     allowEmbedReactions?: number; // See the setupserver.ts
     reactionChannelIds?: string[]; // When saved, limit auto reactions to these channels.
     reactToBots?: boolean; // Whether other bots' media messages may receive like/dislike reactions.
+    bannedReactions?: string[]; // Emojis removed whenever someone reacts with them (/ban-reaction).
 }
 
 export interface ChannelSettings {

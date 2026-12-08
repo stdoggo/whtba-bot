@@ -42,6 +42,7 @@ import { embedSettings } from './commands/embed';
 import { reactionSettings } from './commands/reaction';
 import { stats } from './commands/stats';
 import { ping } from './commands/ping';
-export const Commands: Command[] = [embedSettings, reactionSettings, stats, ping];
+import { banReaction } from './commands/ban-reaction';
+export const Commands: Command[] = [embedSettings, reactionSettings, banReaction, stats, ping];
 
 export const NOT_REGISTERED_MESSAGE = 'Sunucu henüz kayıtlı değil. /reaction server komutunu kullan.';

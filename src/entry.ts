@@ -6,6 +6,7 @@ import { processInitialReactions } from './utils';
 import { registerMessage } from './queries/register-message';
 import { findMediaLinks } from './media/sites';
 import { handleAutomaticMedia } from './media/automatic';
+import { removeBannedReaction } from './handlers/banned-reactions';
 import { findMessageLinks } from './media/message-links';
 import { processLoad } from './handlers/load';
 import { processCommand } from './handlers/command';
@@ -142,8 +143,14 @@ discordClient.on(Events.InteractionCreate, async interaction => {
 // Reactions
 discordClient.on(Events.MessageReactionAdd, async (reaction: MessageReaction | PartialMessageReaction, user: User | PartialUser) => {
 	if (reaction.message.guildId !== allowedGuildId) return;
-	await processReaction(discordClient, reaction, true, user, prismaClient)
-		.catch(error => console.error('Reaction handler:', error));
+	try {
+		// Emojis banned with /ban-reaction are removed and never count as votes.
+		if (await removeBannedReaction(reaction, user, discordClient.user?.id, prismaClient)) return;
+		await processReaction(discordClient, reaction, true, user, prismaClient);
+	}
+	catch (error) {
+		console.error('Reaction handler:', error);
+	}
 });
 
 // Reactions

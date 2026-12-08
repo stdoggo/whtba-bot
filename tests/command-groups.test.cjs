@@ -9,8 +9,8 @@ const { Commands } = require('../src/constants');
 const groups = Object.fromEntries(Commands.map(command => [command.name, command]));
 const findSub = (group, name) => groups[group].options.find(item => item.name === name);
 
-test('only the four top-level slash commands are published', () => {
-  assert.deepEqual(Commands.map(command => command.name).sort(), ['embed','ping','reaction','stats']);
+test('only the five top-level slash commands are published', () => {
+  assert.deepEqual(Commands.map(command => command.name).sort(), ['ban-reaction','embed','ping','reaction','stats']);
   assert.equal(Commands.every(command => (command.options ?? []).every(option =>
     option.type === ApplicationCommandOptionType.Subcommand)), true);
 });

@@ -28,6 +28,10 @@ A link to a message in the server gets a quote-style preview: author, text, firs
 
 Media posts get configurable like/dislike reactions, in all channels or only in selected ones. Reaction counts are saved.
 
+### Banned reactions
+
+Emojis banned with `/ban-reaction` are removed as soon as someone reacts with them, anywhere in the server.
+
 ### Message statistics
 
 Every message in text channels, threads, forum posts and voice chats is counted. Members can see charts, rankings and the busiest days. A one-time history scan adds the messages sent before the bot was installed.
@@ -43,6 +47,8 @@ Every message in text channels, threads, forum posts and voice chats is counted.
 | `/reaction channel` | Manage Server | Reaction rule for one channel |
 | `/reaction channels` | Manage Server | Pick the channels that get reactions |
 | `/reaction show` | Manage Server | Show the current settings |
+| `/ban-reaction add` / `remove` | Manage Server | Ban or unban reaction emojis (several at once) |
+| `/ban-reaction list` / `clear` | Manage Server | Show or remove all banned reactions |
 | `/stats server` | Everyone | Message chart for the server or a channel |
 | `/stats user` | Everyone | A member's chart, total and rank |
 | `/stats leaderboard` | Everyone | Who sent how many messages |
