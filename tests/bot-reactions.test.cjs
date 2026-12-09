@@ -108,6 +108,7 @@ test('compact and legacy replies are countable, ordinary bot messages are not', 
   assert.equal(isFixedMediaReplyContent('View original · tik-ABC.mp4'), false);
   assert.equal(isFixedMediaReplyContent('-# [twitter](https://fxtwitter.com/test)'), true);
   assert.equal(isFixedMediaReplyContent('-# [`instagram-Cx23`](https://eeinstagram.com/p/Cx23)'), true);
+  assert.equal(isFixedMediaReplyContent('[`instagram-Cx23`](https://zzinstagram.com/p/Cx23)'), true);
   assert.equal(isFixedMediaReplyContent('-# [`twitter-123`](https://example.com/fake)'), false);
   assert.equal(isFixedMediaReplyContent('-# [facebook](https://facebed.seria.moe/reel/123)'), true);
   assert.equal(isFixedMediaReplyContent('-# [twitter](https://example.com/phishing)'), false);

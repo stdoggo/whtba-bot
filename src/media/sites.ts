@@ -36,7 +36,7 @@ export const mediaLinkFromUrl = (raw: string): MediaLink | null => {
 		destination = host.startsWith('vm.') ? 'vm.tnktok.com' :
 			host.startsWith('vt.') ? 'vt.tnktok.com' : 'tnktok.com';
 	} else if (['instagram.com','www.instagram.com','m.instagram.com'].includes(host) && /^\/(reel|reels|p|tv)\//.test(path)) {
-		platform = 'instagram'; destination = 'eeinstagram.com';
+		platform = 'instagram'; destination = 'zzinstagram.com';
 	} else if (host === 'bsky.app' && /^\/profile\/[^/]+\/post\//.test(path)) {
 		platform = 'bluesky'; destination = 'bskye.app';
 	} else if (['youtube.com','www.youtube.com','m.youtube.com'].includes(host) && /^\/shorts\//.test(path)) {

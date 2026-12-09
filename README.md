@@ -13,7 +13,7 @@ Links to social media posts and videos are answered with a link that Discord pre
 | X / Twitter | fxtwitter.com |
 | Reddit | vxreddit.com |
 | TikTok | tnktok.com |
-| Instagram | eeinstagram.com |
+| Instagram | zzinstagram.com |
 | Bluesky | bskye.app |
 | Twitch clips | fxtwitch.seria.moe |
 | Facebook | facebed.seria.moe |

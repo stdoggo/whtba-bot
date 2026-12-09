@@ -11,7 +11,7 @@ export const isFixedMediaReplyContent = (content: string | null | undefined): bo
       const hosts: Record<string, string[]> = {
         tiktok: ['tnktok.com','vm.tnktok.com','vt.tnktok.com'],
         twitter: ['fxtwitter.com'], reddit: ['vxreddit.com'],
-        instagram: ['eeinstagram.com'], bluesky: ['bskye.app'],
+        instagram: ['zzinstagram.com','eeinstagram.com'], bluesky: ['bskye.app'],
         youtube: ['www.youtube.com'], twitch: ['fxtwitch.seria.moe'],
         facebook: ['facebed.seria.moe','fb.watch'],
         vimeo: ['vimeo.com','www.vimeo.com','player.vimeo.com'],

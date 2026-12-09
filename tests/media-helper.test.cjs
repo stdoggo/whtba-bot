@@ -12,7 +12,7 @@ test('X, Reddit, TikTok, Instagram, Bluesky, Twitch, Facebook use external embed
     ['https://www.tiktok.com/@user/video/123', 'tiktok', 'https://tnktok.com/@user/video/123'],
     ['https://vm.tiktok.com/abcdef', 'tiktok', 'https://vm.tnktok.com/abcdef'],
     ['https://vt.tiktok.com/abcdef', 'tiktok', 'https://vt.tnktok.com/abcdef'],
-    ['https://instagram.com/reel/ABC', 'instagram', 'https://eeinstagram.com/reel/ABC'],
+    ['https://instagram.com/reel/ABC', 'instagram', 'https://zzinstagram.com/reel/ABC'],
     ['https://bsky.app/profile/a.bsky.social/post/abc', 'bluesky', 'https://bskye.app/profile/a.bsky.social/post/abc'],
     ['https://clips.twitch.tv/SampleClip', 'twitch', 'https://fxtwitch.seria.moe/clip/SampleClip'],
     ['https://www.facebook.com/reel/1234', 'facebook', 'https://facebed.seria.moe/reel/1234']
@@ -215,7 +215,7 @@ test('converted links drop tracking parameters and fragments', () => {
   const clean = [
     ['https://x.com/llatayrcton/status/2125021501695070326?a=eGxBS3YcKxMKJU2JEqk&s=20', 'https://fxtwitter.com/llatayrcton/status/2125021501695070326'],
     ['https://www.tiktok.com/@user/video/123?_r=1&_t=ZS-8abc', 'https://tnktok.com/@user/video/123'],
-    ['https://www.instagram.com/reel/ABC123/?igsh=MWQ1ZGUxMzBkMA==', 'https://eeinstagram.com/reel/ABC123/'],
+    ['https://www.instagram.com/reel/ABC123/?igsh=MWQ1ZGUxMzBkMA==', 'https://zzinstagram.com/reel/ABC123/'],
     ['https://www.reddit.com/r/a/comments/b/c/?share_id=xyz&utm_source=share#top', 'https://vxreddit.com/r/a/comments/b/c/'],
     ['https://youtube.com/shorts/AbCdEfGh123?si=trackme', 'https://www.youtube.com/watch?v=AbCdEfGh123'],
     ['https://www.facebook.com/watch?v=12345&ref=sharing', 'https://facebed.seria.moe/watch?v=12345'],
