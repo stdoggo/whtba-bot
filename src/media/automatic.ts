@@ -1,4 +1,4 @@
-import { Message } from 'discord.js';
+import { Message, MessageReplyOptions } from 'discord.js';
 import { getServerSettings } from '../queries/get-server-settings';
 import { getChannelSettings } from '../queries/get-channel-settings';
 import { MediaHelperSettings, defaultMediaHelperSettings, mediaHelperSettings, mediaEnabledInChannel, messageLinksEnabled } from './settings';
@@ -88,7 +88,11 @@ const sendCards = async (message: Message, posts: Post[]): Promise<Message | und
 	if (!posts.length) return undefined;
 	try {
 		const ageLimited = 'nsfw' in message.channel && message.channel.nsfw === true;
-		return await message.channel.send(cardMessage(posts, !ageLimited));
+		return await message.reply({
+			...cardMessage(posts, !ageLimited),
+			allowedMentions: { parse: [], repliedUser: false },
+			failIfNotExists: false, // if the original is gone, the card is a message of its own
+		} as MessageReplyOptions);
 	}
 	catch (error) {
 		console.warn('Post card could not be sent, sending the converted link instead: ' + describeError(error));
@@ -102,9 +106,11 @@ export const handleAutomaticMedia = async (message: Message, prisma: any, option
 	if (!message.guildId || message.author?.bot || (!mediaLinks.length && !messageLinks.length)) return NOT_HANDLED;
 	const settings = await loadSettings(message, prisma);
 	if (!settings) return NOT_HANDLED;
-	const previews = await previewsFor(message, prisma, messageLinks, settings.preferences, options.resolvePreviews);
+	const [previews, posts] = await Promise.all([
+		previewsFor(message, prisma, messageLinks, settings.preferences, options.resolvePreviews),
+		Promise.all(mediaLinks.map(link => (options.fetchPost ?? fetchPost)(link))),
+	]);
 	if (!mediaLinks.length && !previews.length) return NOT_HANDLED;
-	const posts = await Promise.all(mediaLinks.map(link => (options.fetchPost ?? fetchPost)(link)));
 	const cards = await sendCards(message, posts.filter((post): post is Post => post !== null));
 	// Discord allows no links with previews next to cards, so the rest is a second reply:
 	// converted links first, then each message link (Discord renders it as "#channel ›")

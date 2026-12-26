@@ -44,10 +44,9 @@ type Fetch = (url: string, init?: RequestInit) => Promise<Response>;
 
 const TIMEOUT_MS = 6000;
 const FACEBOOK_TIMEOUT_MS = 10_000; // its converter often needs four to six seconds
-// Extra wait for the better source once another one has a complete post. Instagram's and
-// Threads' own pages can need three seconds.
-const OWN_PAGE_WAIT_MS = 3500;
-const CONVERTER_WAIT_MS = 2000;
+// Extra wait for the better source once another one has a complete post.
+const OWN_PAGE_WAIT_MS = 3500; // Instagram's and Threads' own pages tell more
+const CONVERTER_WAIT_MS = 300; // only gives more lasting addresses, and never for new posts
 const MAX_REDIRECTS = 3;
 // Converters only serve post data to link-preview crawlers.
 const PREVIEW_AGENT = 'Mozilla/5.0 (compatible; Discordbot/2.0; +https://discordapp.com)';
@@ -157,9 +156,27 @@ const getJson = async (get: Get, url: string | undefined, hosts: string[]): Prom
 };
 const attachmentsOf = (status: any): string[] => (status?.media_attachments ?? []).map((item: any) => item?.url).filter(Boolean);
 const pageMedia = (page: Page) => page.first('og:video') ? [page.first('og:video')!] : page.all('og:image');
-const getText = async (get: Get, url: string, hosts: string[]): Promise<string> => {
-	const response = await get(url, hosts).catch(() => null);
-	return response ? response.text().catch(() => '') : '';
+// Looks for the post in every finished <script> with the marker while the page arrives,
+// and does not wait for the rest of the page once it is found.
+const readScripts = async <T>(response: Response, marker: string, parse: (html: string) => T | null): Promise<T | null> => {
+	if (!response.body) return parse(await response.text());
+	const reader = response.body.getReader();
+	const decoder = new TextDecoder();
+	let html = ''; // what is not searched yet
+	for (;;) {
+		const { done, value } = await reader.read();
+		if (done) return parse(html);
+		html += decoder.decode(value, { stream: true });
+		const start = html.indexOf(marker);
+		const end = html.indexOf('</script>', start);
+		if (start < 0 || end < 0) continue;
+		const found = parse(html.slice(0, end + '</script>'.length));
+		if (found) {
+			reader.cancel().catch(() => undefined);
+			return found;
+		}
+		html = html.slice(end + '</script>'.length);
+	}
 };
 const lastSegment = (link: MediaLink) => new URL(link.fixed).pathname.split('/').filter(Boolean).at(-1);
 
@@ -366,7 +383,8 @@ const readInstagram: Reader = async (link, get) => {
 		return items.length ? items : page && (!page.record || page.first('og:video')) ? pageMedia(page) : [];
 	};
 	const [own, details, album] = await gather<[PostData | null, Page | null, string[]]>([
-		getText(get, `https://www.instagram.com/p/${pathname.split('/')[2]}/embed/captioned/`, ['www.instagram.com']).then(embeddedInstagramPost),
+		get(`https://www.instagram.com/p/${pathname.split('/')[2]}/embed/captioned/`, ['www.instagram.com'])
+			.then(async response => response && embeddedInstagramPost(await response.text())),
 		getPage(get, 'https://eeinstagram.com' + pathname, ['eeinstagram.com']),
 		readAlbum(),
 	], ([ownPost, author, media]) => ownPost?.media.length ? media ? 0 : CONVERTER_WAIT_MS
@@ -434,7 +452,8 @@ const convertedThreadsPost = (page: Page | null): PostData | null => {
 const readThreads: Reader = async (link, get) => {
 	const code = lastSegment(link) ?? '';
 	const [own, converted] = await gather<[PostData | null, PostData | null]>([
-		getText(get, 'https://www.threads.com' + new URL(link.fixed).pathname, ['www.threads.com']).then(html => threadsPagePost(html, code)),
+		get('https://www.threads.com' + new URL(link.fixed).pathname, ['www.threads.com'])
+			.then(response => response && readScripts(response, '"text_post_app_info"', html => threadsPagePost(html, code))),
 		getPage(get, link.fixed, ['fixthreads.seria.moe']).then(convertedThreadsPost),
 	], ([ownPost, convertedPost]) => ownPost ? 0 : convertedPost ? OWN_PAGE_WAIT_MS : undefined);
 	const post = own ?? converted;
@@ -443,12 +462,13 @@ const readThreads: Reader = async (link, get) => {
 
 const readPixiv: Reader = async (link, get) => {
 	const hosts = ['www.phixiv.net'];
+	const artwork = /artworks\/(\d+)/.exec(link.fixed)?.[1];
+	const detailsRequest = getJson(get, 'https://www.pixiv.net/ajax/illust/' + artwork, ['www.pixiv.net']); // at the same time
 	const page = await getPage(get, link.fixed, hosts);
 	const id = /\/statuses\/(\d+)$/.exec(page?.record ?? '')?.[1];
 	const status = id && await getJson(get, 'https://www.phixiv.net/api/v1/statuses/' + id, hosts);
 	if (!status?.account?.display_name || !attachmentsOf(status).length) return null;
-	const artwork = /artworks\/(\d+)/.exec(link.fixed)?.[1];
-	const details = (await getJson(get, 'https://www.pixiv.net/ajax/illust/' + artwork, ['www.pixiv.net']))?.body;
+	const details = (await detailsRequest)?.body;
 	// Content: linked title, "by" and linked author, description, "#tag, #tag" line.
 	const [, title, authorUrl, rest] = /^<strong><a[^>]*>(.*?)<\/a><\/strong><br \/>by <a href="([^"]+)">.*?<\/a>(.*)$/s.exec(status.content ?? '') ?? [];
 	const lines = htmlToText(rest ?? '').split('\n');

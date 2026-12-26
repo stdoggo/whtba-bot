@@ -217,9 +217,23 @@ test('a source that does not answer does not hold back a complete post', { timeo
     timed(threads, { [threads]: threadsPage(threadsPost('DOMD1yDj9M4', 'zuck')) }), timed(threads, { 'https://fixthreads.seria.moe/@zuck/post/DOMD1yDj9M4': THREADS }),
   ]);
   assert.ok(both[1] < 500 && page[1] < 500, 'nothing more to wait for');
-  assert.ok([ownOnly, helpers, converted].every(([, ms]) => ms > 1500 && ms < 5000), 'a short wait for the better source');
+  assert.ok(ownOnly[1] < 1000, 'the converter only gives a more lasting address');
+  assert.ok([helpers, converted].every(([, ms]) => ms > 1500 && ms < 5000), 'a short wait for the better source');
   assert.deepEqual([both, ownOnly, helpers].map(([post]) => post.media[0]), ['https://f', 'https://v', 'https://f']);
   assert.deepEqual([page[0].handle, converted[0].handle], ['@zuck', '@zuck']);
+});
+
+test('Threads: the rest of the long page is not waited for once the post is there', { timeout: 5000 }, async () => {
+  const url = 'https://www.threads.com/@zuck/post/DOMD1yDj9M4';
+  const bytes = new TextEncoder().encode(threadsPage(threadsPost('DOMD1yDj9M4', 'zuck', { post: { caption: { text: 'ğ🎄' } } })));
+  let cancelled = false;
+  const body = new ReadableStream({
+    // Small pieces, which also cut characters in two; then the page never ends.
+    start: controller => { for (let i = 0; i < bytes.length; i += 7) controller.enqueue(bytes.slice(i, i + 7)); },
+    cancel: () => { cancelled = true; },
+  });
+  const post = await fetchPost(mediaLinkFromUrl(url), async asked => String(asked) === url ? new Response(body) : new Response('', { status: 404 }));
+  assert.deepEqual([post.handle, post.text, cancelled], ['@zuck', 'ğ🎄', true]);
 });
 
 test('Threads: the post page gives the picture, every album item and the quoted post', async () => {
@@ -434,7 +448,7 @@ test('the library sends the card unchanged with the components flag', () => {
 });
 
 const source = (content, sent, fail) => ({ guildId: '123456789012345678', channelId: '123456789012345679', author: { bot: false }, content, embeds: [{}],
-  channel: { nsfw: false, send: async payload => { if (fail?.(payload)) throw new Error('Invalid Form Body'); sent.push(payload); return { id: String(sent.length), payload }; } },
+  channel: { nsfw: false, send: async () => { throw new Error('must be a reply'); } },
   reply: async payload => { if (fail?.(payload)) throw new Error('Invalid Form Body'); sent.push(payload); return { id: String(sent.length), payload }; },
   suppressEmbeds: async () => {} });
 const prisma = { serverSettings: { findFirst: async () => ({ settings: { reactToBots: true, mediaHelper: { enabled: true } } }) } };
@@ -447,6 +461,7 @@ test('cards and leftover links are two messages; both get reactions', async () =
   await run('https://x.com/u/status/1');
   assert.equal(sent.length, 1);
   assert.equal(sent[0].content, undefined);
+  assert.deepEqual([sent[0].allowedMentions, sent[0].failIfNotExists], [{ parse: [], repliedUser: false }, false], 'a reply without a ping, sent even if the original is gone');
   await run('https://x.com/u/status/1 https://vimeo.com/123');
   assert.equal(sent.length, 3);
   assert.equal(sent[2].content, '[`vimeo-123`](https://vimeo.com/123)');
