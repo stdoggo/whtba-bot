@@ -7,7 +7,6 @@ import { suppressOriginalEmbeds } from './suppress';
 import { findMediaLinks, MediaLink, proxyEmbedLine } from './sites';
 import { fetchPost, Post } from './posts';
 import { cardMessage } from './cards';
-import { keepMedia } from './lasting';
 import { isReactionChannelAllowed } from '../settings/reaction-channels';
 import { breaksMediaOnlyRule } from '../settings/media-only';
 import { ServerSettings } from '../settings/configure';
@@ -89,13 +88,11 @@ const sendCards = async (message: Message, posts: Post[]): Promise<Message | und
 	if (!posts.length) return undefined;
 	try {
 		const ageLimited = 'nsfw' in message.channel && message.channel.nsfw === true;
-		const card = await message.reply({
+		return await message.reply({
 			...cardMessage(posts, !ageLimited),
 			allowedMentions: { parse: [], repliedUser: false },
 			failIfNotExists: false, // if the original is gone, the card is a message of its own
 		} as MessageReplyOptions);
-		void keepMedia(card, posts, !ageLimited).catch(error => console.error('Lasting media addresses:', error));
-		return card;
 	}
 	catch (error) {
 		console.warn('Post card could not be sent, sending the converted link instead: ' + describeError(error));
