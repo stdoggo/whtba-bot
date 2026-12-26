@@ -40,6 +40,14 @@ const facebookPost = (url: URL): string | undefined => {
 	return /^\d+$/.test(page) && /^(?:\d+|pfbid\w+)$/.test(id) ? `/${page}/posts/${id}` : undefined;
 };
 
+// "/reel/<code>" also from "/<user>/reel/<code>/..."; undefined for profiles and audio pages.
+const instagramPost = (path: string): string | undefined => {
+	const [, kind, code, slash = ''] = /^\/(?:(?!(?:reels?|p|tv)\/)[\w.]+\/)?(reels?|p|tv)\/([\w-]+)(\/)?/i.exec(path) ?? [];
+	return code && code !== 'audio' ? `/${kind.toLowerCase()}/${code}${slash}` : undefined;
+};
+// Without what can follow the post's code, such as "/media".
+const threadsPost = (path: string): string | undefined => /^\/(?:@[^/]+\/post|t)\/[\w-]+/.exec(path)?.[0];
+
 export const mediaLinkFromUrl = (raw: string): MediaLink | null => {
 	let url: URL;
 	try { url = new URL(raw); } catch { return null; }
@@ -60,12 +68,14 @@ export const mediaLinkFromUrl = (raw: string): MediaLink | null => {
 		platform = 'tiktok';
 		destination = host.startsWith('vm.') ? 'vm.tnktok.com' :
 			host.startsWith('vt.') ? 'vt.tnktok.com' : 'tnktok.com';
-	} else if (['instagram.com','www.instagram.com','m.instagram.com'].includes(host) && /^\/(reel|reels|p|tv)\//.test(path)) {
+	} else if (['instagram.com','www.instagram.com','m.instagram.com'].includes(host) && instagramPost(url.pathname)) {
 		platform = 'instagram'; destination = 'zzinstagram.com';
+		url.pathname = instagramPost(url.pathname)!;
 	} else if (host === 'bsky.app' && /^\/profile\/[^/]+\/post\//.test(path)) {
 		platform = 'bluesky'; destination = 'bskye.app';
-	} else if (['threads.net','www.threads.net','threads.com','www.threads.com'].includes(host) && /^\/(?:@[^/]+\/post|t)\/[\w-]+/.test(path)) {
+	} else if (['threads.net','www.threads.net','threads.com','www.threads.com'].includes(host) && threadsPost(url.pathname)) {
 		platform = 'threads'; destination = 'fixthreads.seria.moe';
+		url.pathname = threadsPost(url.pathname)!;
 	} else if (['pixiv.net','www.pixiv.net'].includes(host) && /^\/(?:[a-z]{2}\/)?artworks\/\d+/.test(path)) {
 		platform = 'pixiv'; destination = 'www.phixiv.net';
 	} else if (tumblrPost(host, url.pathname)) {

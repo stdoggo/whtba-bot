@@ -44,6 +44,10 @@ type Fetch = (url: string, init?: RequestInit) => Promise<Response>;
 
 const TIMEOUT_MS = 6000;
 const FACEBOOK_TIMEOUT_MS = 10_000; // its converter often needs four to six seconds
+// Extra wait for the better source once another one has a complete post. Instagram's and
+// Threads' own pages can need three seconds.
+const OWN_PAGE_WAIT_MS = 3500;
+const CONVERTER_WAIT_MS = 2000;
 const MAX_REDIRECTS = 3;
 // Converters only serve post data to link-preview crawlers.
 const PREVIEW_AGENT = 'Mozilla/5.0 (compatible; Discordbot/2.0; +https://discordapp.com)';
@@ -157,7 +161,27 @@ const getText = async (get: Get, url: string, hosts: string[]): Promise<string> 
 	const response = await get(url, hosts).catch(() => null);
 	return response ? response.text().catch(() => '') : '';
 };
-const lastSegment = (link: MediaLink) => new URL(link.original).pathname.split('/').filter(Boolean).at(-1);
+const lastSegment = (link: MediaLink) => new URL(link.fixed).pathname.split('/').filter(Boolean).at(-1);
+
+// The results of sources asked at the same time; null for those that failed or are late.
+// extraWait tells from the results so far how long the rest is still worth waiting for;
+// undefined means until they answer or the time limit ends.
+const gather = <T extends unknown[]>(sources: { [K in keyof T]: Promise<T[K]> },
+	extraWait: (results: { [K in keyof T]: T[K] | null }) => number | undefined): Promise<{ [K in keyof T]: T[K] | null }> => new Promise(resolve => {
+		const results = sources.map(() => null) as { [K in keyof T]: T[K] | null };
+		let open = sources.length;
+		let timer: NodeJS.Timeout | undefined;
+		const finish = () => {
+			clearTimeout(timer);
+			resolve([...results] as typeof results);
+		};
+		sources.forEach((source, i) => source.catch(() => null).then(result => {
+			results[i] = result as T[number];
+			const wait = --open ? extraWait(results) : 0;
+			if (wait === 0) finish();
+			else if (wait !== undefined) timer ??= setTimeout(finish, wait);
+		}));
+	});
 
 // The first object in the data that passes the test.
 const find = (node: any, matches: (object: any) => boolean): any => {
@@ -298,9 +322,25 @@ const readTikTok: Reader = async (link, get) => {
 const profileUrl = (site: 'instagram' | 'threads', handle: string) =>
 	site === 'threads' ? 'https://www.threads.com/' + handle : 'https://www.instagram.com/' + handle.slice(1) + '/';
 
+// A single photo is written into the page itself, without the JSON. Some posts are said to
+// have 0 likes and no comments: that means the numbers are not told.
+const embeddedInstagramPhoto = (html: string): PostData | null => {
+	const username = /class="UsernameText">([\w.]+)</.exec(html)?.[1];
+	const image = /<img class="EmbeddedMediaImage"[^>]*?\ssrcset="(\S+)/.exec(html)?.[1]; // the largest is first
+	if (!username || !image) return null;
+	const number = (pattern: RegExp) => count(Number(pattern.exec(html)?.[1].replace(/\D/g, '')) || undefined);
+	const caption = /<div class="Caption">\s*<a class="CaptionUsername".*?<\/a>(.*?)(?:<div class="CaptionComments"|<\/div>)/s.exec(html)?.[1];
+	return {
+		handle: '@' + username, avatar: decodeHtml(/<a class="Avatar[^>]*>\s*<img src="([^"]+)"/.exec(html)?.[1] ?? '') || undefined,
+		verified: html.includes('VerifiedSprite'), text: caption && htmlToText(caption), media: [decodeHtml(image)],
+		stats: { likes: number(/>([\d,.]+) likes?</), replies: number(/>View (?:all )?([\d,.]+) comments?</) },
+	};
+};
+
 // The page Instagram offers for embedding a post on other websites has the post as JSON
 // inside a JSON string. Posts that need a login, for example by age, are left out.
 const embeddedInstagramPost = (html: string): PostData | null => {
+	if (/\bGraphImage\b/.test(html)) return embeddedInstagramPhoto(html);
 	const context = /"contextJSON":("(?:[^"\\]|\\.)*")/.exec(html)?.[1];
 	const post = context && JSON.parse(JSON.parse(context))?.gql_data?.shortcode_media;
 	if (!post?.owner?.username) return null;
@@ -309,7 +349,7 @@ const embeddedInstagramPost = (html: string): PostData | null => {
 		handle: '@' + post.owner.username, avatar: post.owner.profile_pic_url, verified: post.owner.is_verified === true,
 		text: post.edge_media_to_caption?.edges?.[0]?.node?.text,
 		media: items.map((item: any) => item.video_url ?? item.display_url).filter(Boolean),
-		stats: { likes: count(post.edge_liked_by?.count), replies: count(post.edge_media_to_comment?.count) },
+		stats: { likes: count(post.edge_liked_by?.count || undefined), replies: count(post.edge_media_to_comment?.count || undefined) },
 	};
 };
 
@@ -322,24 +362,25 @@ const readInstagram: Reader = async (link, get) => {
 	const readAlbum = async () => {
 		const page = await getPage(get, 'https://fxig.seria.moe' + pathname, ['fxig.seria.moe']).catch(() => null);
 		const items = attachmentsOf(await getJson(get, page?.record, ['fxig.seria.moe']));
-		return items.length ? items : page?.first('og:video') ? pageMedia(page) : [];
+		// An album has a record. Without it, its page would silently show only one picture.
+		return items.length ? items : page && (!page.record || page.first('og:video')) ? pageMedia(page) : [];
 	};
-	const [own, details, album] = await Promise.all([
-		getText(get, `https://www.instagram.com/p/${pathname.split('/')[2]}/embed/captioned/`, ['www.instagram.com']).then(embeddedInstagramPost).catch(() => null),
-		getPage(get, 'https://eeinstagram.com' + pathname, ['eeinstagram.com']).catch(() => null),
+	const [own, details, album] = await gather<[PostData | null, Page | null, string[]]>([
+		getText(get, `https://www.instagram.com/p/${pathname.split('/')[2]}/embed/captioned/`, ['www.instagram.com']).then(embeddedInstagramPost),
+		getPage(get, 'https://eeinstagram.com' + pathname, ['eeinstagram.com']),
 		readAlbum(),
-	]);
+	], ([ownPost, author, media]) => ownPost?.media.length ? media ? 0 : CONVERTER_WAIT_MS
+		: author?.first('twitter:title')?.startsWith('@') && media?.length ? OWN_PAGE_WAIT_MS : undefined);
 	const named = /^@[\w.]+$/.test(details?.first('twitter:title') ?? '') ? details! : undefined;
 	const handle = own?.handle ?? named?.first('twitter:title');
 	const video = named?.first('og:video');
 	const isReel = /^\/(?:reels?|tv)\//.test(pathname);
-	// The converter's addresses are preferred because Instagram's own expire. Without its
-	// record, the first service would silently show only one item of an album.
-	const media = album.length && album.length >= (own?.media.length ?? 0) ? album : own?.media.length ? own.media
+	// The converter's addresses are preferred because Instagram's own expire.
+	const media = album?.length && album.length >= (own?.media.length ?? 0) ? album : own?.media.length ? own.media
 		: isReel && video ? [new URL(video, 'https://eeinstagram.com').toString()] : [];
 	return media.length ? {
 		...own, ...handle ? { handle, authorUrl: profileUrl('instagram', handle) } : { author: 'Instagram' },
-		text: own ? own.text : named?.first('og:description'), media, createdAt: timeFromShortcode(lastSegment(link)),
+		text: own?.text || named?.first('og:description'), media, createdAt: timeFromShortcode(lastSegment(link)),
 	} : null;
 };
 
@@ -351,10 +392,13 @@ const threadsContent = (post: any) => {
 	const preview = post.text_post_app_info?.link_preview_attachment?.url;
 	const address = preview && (/^https:\/\/l\.threads\.(?:com|net)\//.test(preview) ? new URL(preview).searchParams.get('u') : preview);
 	const text: string = post.caption?.text ?? '';
+	const items = post.carousel_media?.length ? post.carousel_media : [post, post.text_post_app_info?.linked_inline_media ?? {}]; // or a shared Instagram post
+	const media: string[] = items.map(threadsItem).filter(Boolean);
+	const previewImage = post.text_post_app_info?.link_preview_attachment?.image_url;
 	return {
 		handle, authorUrl: profileUrl('threads', handle), avatar: post.user.profile_pic_url as string | undefined,
 		text: [text, address && !text.includes(address) ? address : ''].filter(Boolean).join('\n'),
-		media: (post.carousel_media?.length ? post.carousel_media : [post]).map(threadsItem).filter(Boolean) as string[],
+		media: media.length || !previewImage ? media : [previewImage as string],
 	};
 };
 
@@ -389,11 +433,11 @@ const convertedThreadsPost = (page: Page | null): PostData | null => {
 
 const readThreads: Reader = async (link, get) => {
 	const code = lastSegment(link) ?? '';
-	const [html, converted] = await Promise.all([
-		getText(get, 'https://www.threads.com' + new URL(link.fixed).pathname, ['www.threads.com']),
-		getPage(get, link.fixed, ['fixthreads.seria.moe']).catch(() => null),
-	]);
-	const post = threadsPagePost(html, code) ?? convertedThreadsPost(converted);
+	const [own, converted] = await gather<[PostData | null, PostData | null]>([
+		getText(get, 'https://www.threads.com' + new URL(link.fixed).pathname, ['www.threads.com']).then(html => threadsPagePost(html, code)),
+		getPage(get, link.fixed, ['fixthreads.seria.moe']).then(convertedThreadsPost),
+	], ([ownPost, convertedPost]) => ownPost ? 0 : convertedPost ? OWN_PAGE_WAIT_MS : undefined);
+	const post = own ?? converted;
 	return post && { ...post, createdAt: timeFromShortcode(code) };
 };
 

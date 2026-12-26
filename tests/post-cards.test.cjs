@@ -172,6 +172,56 @@ test('Instagram: its own embed page gives author, picture, counts and media', as
   assert.deepEqual([post.stats.likes, post.stats.replies], [undefined, '337'], 'hidden likes');
 });
 
+// Instagram writes a single photo into the page itself, without the JSON.
+const INSTAGRAM_PHOTO = `<div class="Embed" data-media-type="GraphImage"><a class="Avatar InsideRing" href="https://www.instagram.com/stories/nasa/"><img src="https://scontent/a.jpg?x=1&amp;y=2" alt="nasa" /></a>
+<a class="Username" href="#"><span class="UsernameText">nasa</span><i class="Sprite VerifiedSprite img"><u>Verified</u></i></a>
+<img class="EmbeddedMediaImage" alt="Instagram post" src="https://scontent/640.jpg?a=1&amp;b=2" srcset="https://scontent/1440.jpg?a=1&amp;b=2 1440w,https://scontent/640.jpg?a=1&amp;b=2 640w" />
+<div class="SocialProof"><a href="#">1,282,949 likes</a></div><div class="Caption"><a class="CaptionUsername" href="#">nasa</a><br /><br />Merry &quot;Christmas&quot;<br />by <a href="/c/">&#064;c</a>.<div class="CaptionComments"><a href="#">View all 5,375 comments</a></div></div></div>
+<script>s.handle({"contextJSON":null});</script>`;
+
+test('Instagram: a single photo is a card, from its own page or from the converter', async () => {
+  const url = 'https://www.instagram.com/p/Dg7zMb7B6I9/';
+  const photo = await get(url, { [INSTAGRAM_EMBED]: INSTAGRAM_PHOTO });
+  assert.deepEqual([photo.handle, photo.verified, photo.avatar, photo.text, photo.media],
+    ['@nasa', true, 'https://scontent/a.jpg?x=1&y=2', 'Merry "Christmas"\nby @c.', ['https://scontent/1440.jpg?a=1&b=2']]);
+  assert.deepEqual(photo.stats, { likes: '1.28M', replies: '5.38K' });
+  // The converter's page of a single photo has no record; only an album page has one.
+  const single = { 'https://fxig.seria.moe/p/Dg7zMb7B6I9/': '<meta property="og:image" content="https://fxig.seria.moe/offload/C/0"/>' };
+  assert.deepEqual((await get(url, { ...single, 'https://eeinstagram.com/p/Dg7zMb7B6I9/': INSTAGRAM_DETAILS })).media, ['https://fxig.seria.moe/offload/C/0']);
+  assert.equal(await get(url, { [INSTAGRAM_EMBED]: INSTAGRAM_PHOTO.replace('GraphImage', 'GraphVideo') }), null, 'the cover of a video is not the post');
+  const uncounted = INSTAGRAM_PHOTO.replace('1,282,949', '0').replace(/<div class="Caption">.*<\/div><\/div>/, '');
+  assert.deepEqual((await get(url, { [INSTAGRAM_EMBED]: uncounted })).stats, { likes: undefined, replies: undefined }, 'zero means not told');
+});
+
+test('addresses with a user name or an extra part lead to the same post', async () => {
+  const fixed = url => mediaLinkFromUrl(url)?.fixed;
+  assert.equal(fixed('https://www.instagram.com/dr.pop_kins/reel/DhXfiS-Kw4W/?igsh=x'), 'https://zzinstagram.com/reel/DhXfiS-Kw4W/');
+  assert.equal(fixed('https://www.instagram.com/nasa/p/DhXfiS-Kw4W'), 'https://zzinstagram.com/p/DhXfiS-Kw4W');
+  assert.equal(fixed('https://www.instagram.com/p/DhXfiS-Kw4W/media/'), 'https://zzinstagram.com/p/DhXfiS-Kw4W/');
+  assert.match(proxyEmbedLine(mediaLinkFromUrl('https://www.instagram.com/nasa/p/DhXfiS-Kw4W')), /^\[`instagram-DhXfiS-Kw4W`\]/);
+  for (const path of ['reels/audio/123', 'nasa', 'nasa/reels/', 'stories/nasa/123', 'explore/tags/p']) assert.equal(fixed('https://www.instagram.com/' + path), undefined, path);
+  assert.equal(fixed('https://www.threads.com/@a.b/post/DOMD1yDj9M4/media?x=1'), 'https://fixthreads.seria.moe/@a.b/post/DOMD1yDj9M4');
+  assert.equal(fixed('https://www.threads.com/t/DOMD1yDj9M4/'), 'https://fixthreads.seria.moe/t/DOMD1yDj9M4');
+  const post = await get('https://www.threads.com/@zuck/post/DOMD1yDj9M4/media', { 'https://www.threads.com/@zuck/post/DOMD1yDj9M4': threadsPage(threadsPost('DOMD1yDj9M4', 'zuck')) });
+  assert.deepEqual([post.avatar, post.createdAt], ['https://scontent.cdninstagram.com/zuck.jpg', 1757006319]);
+});
+
+test('a source that does not answer does not hold back a complete post', { timeout: 8000 }, async () => {
+  const stalling = pages => (url, init) => pages[String(url)] ? server(pages)(url)
+    : new Promise((_resolve, reject) => init.signal.addEventListener('abort', () => reject(init.signal.reason)));
+  const timed = async (url, pages) => { const start = Date.now(); const post = await fetchPost(mediaLinkFromUrl(url), stalling(pages)); return [post, Date.now() - start]; };
+  const reel = 'https://www.instagram.com/reel/Dg7zMb7B6I9/', threads = 'https://www.threads.com/@zuck/post/DOMD1yDj9M4';
+  const own = { [INSTAGRAM_EMBED]: instagramEmbed({ video_url: 'https://v' }) }, video = { 'https://fxig.seria.moe/reel/Dg7zMb7B6I9/': '<meta property="og:video" content="https://f"/>' };
+  const [both, ownOnly, helpers, page, converted] = await Promise.all([
+    timed(reel, { ...own, ...video }), timed(reel, own), timed(reel, { ...video, 'https://eeinstagram.com/reel/Dg7zMb7B6I9/': INSTAGRAM_DETAILS }),
+    timed(threads, { [threads]: threadsPage(threadsPost('DOMD1yDj9M4', 'zuck')) }), timed(threads, { 'https://fixthreads.seria.moe/@zuck/post/DOMD1yDj9M4': THREADS }),
+  ]);
+  assert.ok(both[1] < 500 && page[1] < 500, 'nothing more to wait for');
+  assert.ok([ownOnly, helpers, converted].every(([, ms]) => ms > 1500 && ms < 5000), 'a short wait for the better source');
+  assert.deepEqual([both, ownOnly, helpers].map(([post]) => post.media[0]), ['https://f', 'https://v', 'https://f']);
+  assert.deepEqual([page[0].handle, converted[0].handle], ['@zuck', '@zuck']);
+});
+
 test('Threads: the post page gives the picture, every album item and the quoted post', async () => {
   const url = 'https://www.threads.net/@mosseri/post/DOMD1yDj9M4?xmt=1', page = 'https://www.threads.com/@mosseri/post/DOMD1yDj9M4';
   const image = n => ({ image_versions2: { candidates: [{ url: 'https://i/large' + n }, { url: 'https://i/small' }] } });
@@ -186,6 +236,10 @@ test('Threads: the post page gives the picture, every album item and the quoted 
   assert.deepEqual([album.media, album.quote], [['https://i/large1', 'https://v/2'], undefined]);
   const link = await get(url, { [page]: threadsPage(threadsPost('DOMD1yDj9M4', 'mosseri', { info: { link_preview_attachment: { url: 'https://l.threads.com/?u=https%3A%2F%2Fa.b%2Fc&e=1' } } })) });
   assert.equal(link.text, 'text of mosseri\nhttps://a.b/c');
+  const media = async info => (await get(url, { [page]: threadsPage(threadsPost('DOMD1yDj9M4', 'mosseri', { info })) })).media;
+  const preview = { url: 'https://www.instagram.com/reel/A/', image_url: 'https://i/preview' };
+  assert.deepEqual(await media({ link_preview_attachment: preview }), ['https://i/preview']);
+  assert.deepEqual(await media({ link_preview_attachment: preview, linked_inline_media: { ...image(3), video_versions: [{ url: 'https://v/3' }] } }), ['https://v/3'], 'a shared Instagram post');
 
   // Without the page data the converter is used; it writes the quote into the text.
   const drawn = THREADS.replace('Longer\ntext', 'own\n\n↪ Quoting @edits\nHi\nthere');
