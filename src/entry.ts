@@ -6,6 +6,7 @@ import { processInitialReactions } from './utils';
 import { registerMessage } from './queries/register-message';
 import { findMediaLinks } from './media/sites';
 import { handleAutomaticMedia } from './media/automatic';
+import { loadCardIcons } from './media/icons';
 import { removeBannedReaction } from './handlers/banned-reactions';
 import { findMessageLinks } from './media/message-links';
 import { processLoad } from './handlers/load';
@@ -64,6 +65,7 @@ discordClient.once(Events.ClientReady, async () => {
 	}
 	clientReady = true;
 	startMessageStats();
+	await loadCardIcons(discordClient);
 });
 
 // A new gateway session (not a resume) means events from the offline period were

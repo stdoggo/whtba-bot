@@ -1,5 +1,5 @@
 export type SupportedSite = 'x' | 'reddit' | 'tiktok' | 'instagram' | 'bluesky' |
-	'youtube' | 'twitch' | 'facebook' | 'vimeo' | 'streamable' | 'dailymotion';
+	'threads' | 'pixiv' | 'tumblr' | 'youtube' | 'twitch' | 'facebook' | 'vimeo' | 'streamable' | 'dailymotion';
 
 export interface MediaLink {
 	platform: SupportedSite;
@@ -13,6 +13,22 @@ const KEEP_PARAMS: Partial<Record<SupportedSite, string[]>> = {
 	youtube: ['v'], // set from the Shorts ID
 	facebook: ['v'], // facebook.com/watch?v=<id>
 	vimeo: ['h'], // private-link hash of unlisted videos
+};
+
+// "/blog/id" from tumblr.com/blog/id, tumblr.com/blog/view/blog/id and blog.tumblr.com/post/id.
+const tumblrPost = (host: string, path: string): string | undefined => {
+	const [, subdomain] = /^([\w-]+)\.tumblr\.com$/.exec(host) ?? [];
+	const [, blog, id] = host === 'tumblr.com' || subdomain === 'www'
+		? /^\/(?:blog\/view\/)?([\w-]+)\/(\d+)/.exec(path) ?? []
+		: subdomain ? /^\/()(?:post|image)\/(\d+)/.exec(path) ?? [] : [];
+	return id ? '/' + (blog || subdomain) + '/' + id : undefined;
+};
+
+// Community posts: youtube.com/post/<id> and youtube.com/channel/<channel>/community?lb=<id>.
+const youtubePostId = (url: URL): string | undefined => {
+	const id = /^\/post\/([^/]+)/.exec(url.pathname)?.[1] ??
+		(/\/(?:community|posts)\/?$/.test(url.pathname) ? url.searchParams.get('lb') : undefined);
+	return id && /^Ug[\w-]{10,60}$/.test(id) ? id : undefined;
 };
 
 export const mediaLinkFromUrl = (raw: string): MediaLink | null => {
@@ -39,6 +55,16 @@ export const mediaLinkFromUrl = (raw: string): MediaLink | null => {
 		platform = 'instagram'; destination = 'zzinstagram.com';
 	} else if (host === 'bsky.app' && /^\/profile\/[^/]+\/post\//.test(path)) {
 		platform = 'bluesky'; destination = 'bskye.app';
+	} else if (['threads.net','www.threads.net','threads.com','www.threads.com'].includes(host) && /^\/(?:@[^/]+\/post|t)\/[\w-]+/.test(path)) {
+		platform = 'threads'; destination = 'fixthreads.seria.moe';
+	} else if (['pixiv.net','www.pixiv.net'].includes(host) && /^\/(?:[a-z]{2}\/)?artworks\/\d+/.test(path)) {
+		platform = 'pixiv'; destination = 'www.phixiv.net';
+	} else if (tumblrPost(host, url.pathname)) {
+		platform = 'tumblr'; destination = 'tpmblr.com';
+		url.pathname = tumblrPost(host, url.pathname)!;
+	} else if (['youtube.com','www.youtube.com','m.youtube.com'].includes(host) && youtubePostId(url)) {
+		platform = 'youtube'; destination = 'www.youtube.com';
+		url.pathname = '/post/' + youtubePostId(url);
 	} else if (['youtube.com','www.youtube.com','m.youtube.com'].includes(host) && /^\/shorts\//.test(path)) {
 		platform = 'youtube';
 		const id = url.pathname.split('/')[2];
@@ -53,7 +79,7 @@ export const mediaLinkFromUrl = (raw: string): MediaLink | null => {
 	} else if (['twitch.tv','www.twitch.tv','m.twitch.tv'].includes(host) && /\/clip\/[\w-]+\/?$/.test(path)) {
 		platform = 'twitch'; destination = 'fxtwitch.seria.moe';
 	} else if (['facebook.com','www.facebook.com','m.facebook.com','web.facebook.com'].includes(host) &&
-		(/\/(reel|videos|watch|share\/r|share\/v)\//.test(path) || url.searchParams.has('v'))) {
+		(/\/(reel|videos|watch|posts|share\/[rvp])\/./.test(path) || url.searchParams.has('v'))) {
 		platform = 'facebook'; destination = 'facebed.seria.moe';
 	} else if (host === 'fb.watch') {
 		platform = 'facebook'; // Short link: native preview, requires remote redirect to expand.
@@ -107,9 +133,12 @@ export const mediaLabel = (link: MediaLink): string => {
     case 'tiktok': id = after('video') ?? (/^(vm|vt)\.tiktok\.com$/i.test(url.hostname) ? segments[0] : undefined); break;
     case 'instagram': id = after('reel','reels','p','tv'); break;
     case 'bluesky': id = after('post'); break;
-    case 'youtube': id = after('shorts'); break;
+    case 'threads': id = after('post','t'); break;
+    case 'pixiv': id = after('artworks'); break;
+    case 'tumblr': id = segments.find(part => /^\d+$/.test(part)); break;
+    case 'youtube': id = after('shorts','post') ?? url.searchParams.get('lb') ?? undefined; break;
     case 'twitch': id = url.hostname === 'clips.twitch.tv' ? segments[0] : after('clip'); break;
-    case 'facebook': id = after('reel','videos','r','v') ?? url.searchParams.get('v') ?? undefined;
+    case 'facebook': id = after('reel','videos','posts','r','v','p') ?? url.searchParams.get('v') ?? undefined;
       if (!id && url.hostname === 'fb.watch') id = segments[0]; break;
     case 'vimeo': id = segments.find(part => /^\d+$/.test(part)); break;
     case 'streamable': id = segments[0]; break;

@@ -12,7 +12,7 @@ import { breaksMediaOnlyRule } from '../settings/media-only';
 import { ServerSettings } from '../settings/configure';
 import { describeError } from '../shared/discord';
 
-// Replies to social media links with post cards, or with converted links where a post
+// Answers social media links with post cards, or with converted links where a post
 // cannot be read, and to Discord message links with quote previews. Media is never
 // downloaded or re-encoded: Discord loads the third-party URLs.
 
@@ -87,7 +87,8 @@ const reactToConvertedReply = async (reply: Message, server: ServerSettings | un
 const sendCards = async (message: Message, posts: Post[]): Promise<Message | undefined> => {
 	if (!posts.length) return undefined;
 	try {
-		return await message.reply(cardMessage(posts));
+		const ageLimited = 'nsfw' in message.channel && message.channel.nsfw === true;
+		return await message.channel.send(cardMessage(posts, !ageLimited));
 	}
 	catch (error) {
 		console.warn('Post card could not be sent, sending the converted link instead: ' + describeError(error));
