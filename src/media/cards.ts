@@ -13,7 +13,7 @@ const COMPONENTS_V2 = 1 << 15; // message flag; such messages cannot have conten
 const SILENT = 1 << 12; // no push notification
 const SECTION = 9, TEXT = 10, THUMBNAIL = 11, GALLERY = 12, SEPARATOR = 14, CONTAINER = 17;
 const MAX_MESSAGE_TEXT = 4000;
-const MAX_GALLERY_ITEMS = 10;
+export const MAX_GALLERY_ITEMS = 10;
 const FIXED_TEXT_RESERVE = 1000; // names, icons, counts and footer of one card
 const MAX_NAME = 80;
 

@@ -34,6 +34,7 @@ export interface Post {
 	tags?: string[];
 	quote?: QuotedPost;
 	media: string[]; // image and video URLs
+	lastingMedia?: string[]; // the same items at addresses that do not expire, which may not work yet
 	sensitive?: boolean; // adult content
 	stats: PostStats;
 	clippedBy?: string; // Twitch: who made the clip
@@ -49,7 +50,7 @@ const OWN_PAGE_WAIT_MS = 3500; // Instagram's and Threads' own pages tell more
 const CONVERTER_WAIT_MS = 300; // only gives more lasting addresses, and never for new posts
 const MAX_REDIRECTS = 3;
 // Converters only serve post data to link-preview crawlers.
-const PREVIEW_AGENT = 'Mozilla/5.0 (compatible; Discordbot/2.0; +https://discordapp.com)';
+export const PREVIEW_AGENT = 'Mozilla/5.0 (compatible; Discordbot/2.0; +https://discordapp.com)';
 
 // Pages can redirect or refer to other addresses; only the hosts named by the caller are
 // ever requested. Returns null for anything but a successful response.
@@ -393,12 +394,16 @@ const readInstagram: Reader = async (link, get) => {
 	const handle = own?.handle ?? named?.first('twitter:title');
 	const video = named?.first('og:video');
 	const isReel = /^\/(?:reels?|tv)\//.test(pathname);
+	const code = lastSegment(link);
 	// The converter's addresses are preferred because Instagram's own expire.
-	const media = album?.length && album.length >= (own?.media.length ?? 0) ? album : own?.media.length ? own.media
+	const converted = Boolean(album?.length && album.length >= (own?.media.length ?? 0));
+	const media = converted ? album! : own?.media.length ? own.media
 		: isReel && video ? [new URL(video, 'https://eeinstagram.com').toString()] : [];
 	return media.length ? {
 		...own, ...handle ? { handle, authorUrl: profileUrl('instagram', handle) } : { author: 'Instagram' },
-		text: own?.text || named?.first('og:description'), media, createdAt: timeFromShortcode(lastSegment(link)),
+		text: own?.text || named?.first('og:description'), media, createdAt: timeFromShortcode(code),
+		// Without ".mp4": for that ending the converter's failures are cached.
+		lastingMedia: converted ? undefined : own?.media.map((_url, i) => `https://fxig.seria.moe/offload/${code}/${i}`),
 	} : null;
 };
 

@@ -8,6 +8,8 @@ const { htmlToMarkdown } = require('../src/media/html');
 const { loadCardIcons, icon } = require('../src/media/icons');
 const { cardMessage, isCardMessage } = require('../src/media/cards');
 const { handleAutomaticMedia } = require('../src/media/automatic');
+const { DiscordAPIError } = require('discord.js');
+const { keepMedia } = require('../src/media/lasting');
 const { isReactionAuthorAllowed } = require('../src/settings/bot-reactions');
 
 // Trimmed copies of real responses.
@@ -482,4 +484,49 @@ test('votes on the bot\'s own cards count like votes on converted links', () => 
   assert.equal(isReactionAuthorAllowed(own, '7', { reactToBots: true }, '', true), true);
   assert.equal(isReactionAuthorAllowed(own, '7', { reactToBots: false }, '', true), false);
   assert.equal(isReactionAuthorAllowed(own, '7', { reactToBots: true }, '', false), false);
+});
+
+// ---------------------------------------------------------------------------
+// Lasting media addresses
+// ---------------------------------------------------------------------------
+test('Instagram: media from its own page comes with addresses that do not expire', async () => {
+  const link = mediaLinkFromUrl('https://www.instagram.com/p/DhXfiS-Kw4W/');
+  const read = album => fetchPost(link, async url => String(url).includes('/embed/captioned/')
+    ? new Response(instagramEmbed({ video_url: 'https://scontent.cdninstagram.com/v.mp4', display_url: 'https://cover' }))
+    : album && String(url).startsWith('https://fxig') ? new Response('<meta property="og:video" content="https://fxig.seria.moe/offload/DhXfiS-Kw4W/0.mp4"/>')
+      : new Response('', { status: 404 }));
+  assert.deepEqual((await read(false)).lastingMedia, ['https://fxig.seria.moe/offload/DhXfiS-Kw4W/0']);
+  const known = await read(true);
+  assert.deepEqual([known.media, known.lastingMedia], [['https://fxig.seria.moe/offload/DhXfiS-Kw4W/0.mp4'], undefined]);
+});
+
+test('a card gets the lasting addresses once all of them work, and is edited only then', async t => {
+  const running = setInterval(() => {}, 1000); // the waits alone do not keep the process open
+  const warn = console.warn; console.warn = () => {};
+  t.after(() => { clearInterval(running); console.warn = warn; });
+  const lasting = ['https://fxig.seria.moe/offload/a/0', 'https://fxig.seria.moe/offload/a/1'];
+  const base = { platform: 'instagram', url: 'https://i/p/a', author: 'A', stats: {} };
+  const posts = [{ ...base, media: ['https://own/0', 'https://own/1'], lastingMedia: lasting }, { ...base, media: ['https://other'] }];
+  const run = async (answers, edit, shown = posts) => {
+    const edits = [];
+    let round = -1;
+    const card = { edit: async payload => { edits.push([round, payload.components.map(c => JSON.stringify(c.toJSON()))]); return edit?.(edits.length); } };
+    await keepMedia(card, shown, true, async url => {
+      if (url === lasting[0]) round++;
+      const location = answers[round]?.[lasting.indexOf(url)];
+      return new Response(null, { status: location ? 302 : 404, headers: location ? { location } : {} });
+    }, [1, 1, 1]);
+    return { edits, rounds: round + 1 };
+  };
+  // Unknown at first, then only one item (the converter repeats the last item it has), then both.
+  const good = await run([[], ['https://cdn/x', 'https://cdn/x'], ['https://cdn/x', 'https://cdn/y']]);
+  assert.deepEqual([good.edits.length, good.edits[0][0], good.rounds], [1, 2, 3]);
+  assert.ok(lasting.every(url => good.edits[0][1][0].includes(url)) && !good.edits[0][1][0].includes('https://own'));
+  assert.ok(good.edits[0][1][1].includes('https://other'), 'the other card stays as it is');
+  assert.deepEqual((await run([])).edits, [], 'never known: the card is left alone');
+  const ready = [['https://cdn/x', 'https://cdn/y'], ['https://cdn/x', 'https://cdn/y'], ['https://cdn/x', 'https://cdn/y']];
+  assert.equal((await run(ready, n => { if (n === 1) throw new Error('503'); })).edits.length, 2, 'a failed edit is tried again');
+  const gone = new DiscordAPIError({ code: 10008, message: 'Unknown Message' }, 10008, 404, 'PATCH', 'https://d', {});
+  assert.equal((await run(ready, () => { throw gone; })).edits.length, 1, 'a deleted card is not');
+  assert.equal((await run(ready, undefined, [posts[1]])).rounds, 0, 'nothing to do without lasting addresses');
 });
