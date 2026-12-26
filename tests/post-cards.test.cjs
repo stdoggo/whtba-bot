@@ -4,7 +4,8 @@ require('ts-node/register/transpile-only');
 const { MessagePayload } = require('discord.js');
 const { mediaLinkFromUrl } = require('../src/media/sites');
 const { fetchPost } = require('../src/media/posts');
-const { loadCardIcons, icon } = require('../src/media/icons');
+const { htmlToMarkdown } = require('../src/media/html');
+const { loadCardIcons, icon, iconImage } = require('../src/media/icons');
 const { cardMessage, isCardMessage } = require('../src/media/cards');
 const { handleAutomaticMedia } = require('../src/media/automatic');
 const { isReactionAuthorAllowed } = require('../src/settings/bot-reactions');
@@ -42,8 +43,9 @@ const PIXIV = '<link rel="alternate" type="application/activity+json" href="http
 const PIXIV_STATUS = { created_at: '2022-09-30T15:00:00.000Z', account: { username: '', display_name: 'Artist', avatar: 'https://www.phixiv.net/i/a.jpg' },
   content: '<strong><a href="https://www.pixiv.net/en/artworks/1">Title</a></strong><br />by <a href="https://www.pixiv.net/users/2">Artist</a><br />one<br>two<br />#Nilou, #dancer',
   media_attachments: [{ url: 'https://www.phixiv.net/i/p0.jpg' }, { url: 'https://www.phixiv.net/i/p1.jpg' }] };
-const TUMBLR = `<meta property="og:title" content="staff"/><meta property="og:image" content="https://tpmblr.com/r.png"/>
-<link rel="alternate" type="application/json+oembed" href="https://tpmblr.com/_api/oembed.json?type=photo&amp;author_name=276%2C850+notes"/>`;
+const TUMBLR_API = 'https://staff.tumblr.com/api/read/json?id=180&debug=1';
+const tumblr = post => 'var tumblr_api_read = ' + JSON.stringify({ posts: [{ 'unix-timestamp': 1543858264, tags: ['news'],
+  tumblelog: { title: 'Tumblr Staff', avatar_url_512: 'https://64.media.tumblr.com/a.png' }, ...post }] }) + ';\n';
 const youtube = attachment => '<script>var ytInitialData = ' + JSON.stringify({ contents: [{ backstagePostRenderer: {
   authorText: { runs: [{ text: 'MrBeast' }] }, authorThumbnail: { thumbnails: [{ url: '//yt3.ggpht.com/s' }, { url: '//yt3.ggpht.com/l' }] },
   authorEndpoint: { browseEndpoint: { canonicalBaseUrl: '/@MrBeast' } }, contentText: { runs: [{ text: 'a ' }, { text: 'b' }] },
@@ -53,7 +55,7 @@ const FACEBOOK = `<meta property="og:title" content="Facebook"/><meta property="
 <meta property="og:video" content="https://video.xx.fbcdn.net/v.mp4?a=1&amp;b=2"/>`;
 const TWITCH = `<meta property="og:title" content="EA - EA Play 2016"><meta property="og:site_name" content="👁️ Views: 30847">
 <meta property="og:video" content="https://spoo.me/LJ4fJ3A">
-<script id="discord:component-embed" type="application/json">{"component":{"type":17,"components":[{"type":9,"components":[],"accessory":{"type":11,"media":{"url":"https://static-cdn.jtvnw.net/p.png"}}},{"type":12,"items":[{"media":{"url":"http://fxtwitch.seria.moe/m/Clip/0.mp4"}}]},{"type":10,"content":"x \\u003ct:1465767393:f>"}]}}</script>`;
+<script id="discord:component-embed" type="application/json">{"component":{"type":17,"components":[{"type":9,"components":[],"accessory":{"type":11,"media":{"url":"https://static-cdn.jtvnw.net/p.png"}}},{"type":12,"items":[{"media":{"url":"http://fxtwitch.seria.moe/m/Clip/0.mp4"}}]},{"type":10,"content":"-# Clipped by [stereotype\\\\_](https://twitch.tv/stereotype_)"}]}}</script>`;
 
 const server = pages => async url => {
   const page = pages[String(url)];
@@ -70,7 +72,7 @@ test('X posts carry author, text, media, counts and time', async () => {
   assert.equal(post.handle, '@user');
   assert.equal(post.avatar, 'https://pbs.twimg.com/a_200x200.jpg');
   assert.deepEqual(post.media, ['https://video.twimg.com/v.mp4?tag=29']);
-  assert.deepEqual(post.stats, { replies: '0', reposts: '1.2K', likes: '29', views: '559' });
+  assert.deepEqual(post.stats, { replies: '0', reposts: '1.23K', likes: '29', views: '559' });
   assert.equal(post.createdAt, 1798223174);
   assert.equal(post.url, 'https://x.com/user/status/123');
 });
@@ -98,9 +100,9 @@ test('other sites are read from the converter page', async () => {
   assert.deepEqual(facebook.stats, { likes: '1.32K', replies: '2.79K' });
 
   const twitch = await get('https://clips.twitch.tv/Clip', { 'https://fxtwitch.seria.moe/clip/Clip': TWITCH });
-  assert.deepEqual([twitch.author, twitch.title, twitch.avatar, twitch.createdAt], ['EA', 'EA Play 2016', 'https://static-cdn.jtvnw.net/p.png', 1465767393]);
+  assert.deepEqual([twitch.author, twitch.title, twitch.avatar, twitch.clippedBy], ['EA', 'EA Play 2016', 'https://static-cdn.jtvnw.net/p.png', 'stereotype_']);
   assert.deepEqual(twitch.media, ['https://fxtwitch.seria.moe/m/Clip/0.mp4']);
-  assert.deepEqual(twitch.stats, { views: '30.8K' });
+  assert.deepEqual(twitch.stats, { views: '30.85K' });
 });
 
 test('Bluesky posts come from its public API; videos from the server hosting the account', async () => {
@@ -108,14 +110,17 @@ test('Bluesky posts come from its public API; videos from the server hosting the
   const post = await get(url, { [BSKY_API]: bluesky({ images: [{ fullsize: 'https://cdn.bsky.app/1' }, { fullsize: 'https://cdn.bsky.app/2' }] }) });
   assert.deepEqual([post.author, post.handle, post.avatar, post.text, post.createdAt], ['Bluesky', '@bsky.app', 'https://cdn.bsky.app/a', 'Hello', 1729148811]);
   assert.deepEqual(post.media, ['https://cdn.bsky.app/1', 'https://cdn.bsky.app/2']);
-  assert.deepEqual(post.stats, { replies: '8.8K', reposts: '9.6K', likes: '63.9K' });
+  assert.deepEqual(post.stats, { replies: '8.82K', reposts: '9.59K', likes: '63.93K' });
   const video = { [BSKY_API]: bluesky({ playlist: 'x', cid: 'baf' }) };
   const directory = { 'https://plc.directory/did:plc:z7': { service: [{ id: '#atproto_pds', serviceEndpoint: 'https://pds.crate.social' }] } };
   const path = '/xrpc/com.atproto.sync.getBlob?did=did%3Aplc%3Az7&cid=baf';
   assert.deepEqual((await get(url, { ...video, ...directory })).media, ['https://pds.crate.social' + path]);
   assert.deepEqual((await get(url, video)).media, ['https://bsky.social' + path]);
-  const quote = await get(url, { [BSKY_API]: bluesky({ record: { author: { handle: 'q.com' }, value: { text: 'quoted' } } }) });
-  assert.deepEqual(quote.quote, { author: 'q.com', handle: '@q.com', text: 'quoted' });
+  const quote = await get(url, { [BSKY_API]: bluesky({ record: { uri: 'at://did:plc:q/app.bsky.feed.post/r1', author: { did: 'did:plc:q', handle: 'q.com', avatar: 'https://q/a' },
+    value: { text: 'quoted' }, embeds: [{ images: [{ fullsize: 'https://q/1' }] }] } }) });
+  assert.deepEqual(quote.quote, { url: 'https://bsky.app/profile/q.com/post/r1', author: 'q.com', handle: '@q.com',
+    authorUrl: 'https://bsky.app/profile/q.com', avatar: 'https://q/a', text: 'quoted', media: ['https://q/1'] });
+  assert.deepEqual(quote.media, [], 'pictures of the quoted post stay with the quote');
 });
 
 test('Instagram takes the author from one service and every picture from the other', async () => {
@@ -146,10 +151,24 @@ test('Threads, Pixiv, Tumblr and YouTube community posts', async () => {
   assert.deepEqual([pixiv.author, pixiv.authorUrl, pixiv.title, pixiv.text], ['Artist', 'https://www.pixiv.net/users/2', 'Title', 'one\ntwo']);
   assert.deepEqual([pixiv.media.length, pixiv.sensitive], [2, false]);
   assert.equal((await get('https://www.pixiv.net/en/artworks/1', pixivPages(', #R-18'))).sensitive, true);
+  const counted = await get('https://www.pixiv.net/en/artworks/1', { ...pixivPages(''),
+    'https://www.pixiv.net/ajax/illust/1': { body: { likeCount: 16593, bookmarkCount: 25967, commentCount: 29, viewCount: 120646, xRestrict: 1 } } });
+  assert.deepEqual([counted.stats, counted.sensitive], [{ likes: '16.59K', bookmarks: '25.97K', replies: '29', views: '120.65K' }, true]);
 
+  const regular = tumblr({ type: 'regular', 'regular-title': 'Better *Tumblr*', 'regular-body': '<p>We <b>changed<br/></b> <a href="https://t.co/x">the rules</a>.</p>' +
+    '<figure><img src="https://64.media/s640.png" srcset="https://64.media/s100.png 100w, https://64.media/s1280.png 1280w"/></figure>' });
   for (const url of ['https://www.tumblr.com/staff/180/slug', 'https://staff.tumblr.com/post/180/slug', 'https://www.tumblr.com/blog/view/staff/180']) {
-    const tumblr = await get(url, { 'https://tpmblr.com/staff/180': TUMBLR });
-    assert.deepEqual([tumblr.author, tumblr.media, tumblr.stats], ['staff', ['https://tpmblr.com/r.png'], { likes: '276.9K' }], url);
+    const post = await get(url, { [TUMBLR_API]: regular });
+    assert.deepEqual([post.author, post.authorUrl, post.avatar, post.tags, post.createdAt],
+      ['Tumblr Staff', 'https://staff.tumblr.com/', 'https://64.media.tumblr.com/a.png', ['news'], 1543858264], url);
+    assert.equal(post.markdown, '**Better \\*Tumblr\\***\n\nWe **changed**\n[the rules](https://t.co/x).');
+    assert.deepEqual(post.media, ['https://64.media/s1280.png']);
+  }
+  const photos = await get('https://www.tumblr.com/staff/180', { [TUMBLR_API]: tumblr({ type: 'photo', 'photo-caption': '', photos: [{ 'photo-url-1280': 'https://p/1' }, { 'photo-url-1280': 'https://p/2' }] }) });
+  assert.deepEqual(photos.media, ['https://p/1', 'https://p/2']);
+  const drawn = { 'https://tpmblr.com/staff/180': '<meta property="og:image" content="https://tpmblr.com/r.png"/>' };
+  for (const pages of [drawn, { ...drawn, [TUMBLR_API]: tumblr({ type: 'answer' }) }]) {
+    assert.deepEqual((await get('https://www.tumblr.com/staff/180', pages)).media, ['https://tpmblr.com/r.png'], 'drawn by the converter');
   }
 
   const id = 'Ugkx2lkCYp85jak0n5z7';
@@ -159,7 +178,6 @@ test('Threads, Pixiv, Tumblr and YouTube community posts', async () => {
   assert.deepEqual([community.author, community.text, community.avatar, community.url],
     ['MrBeast', 'a b', 'https://yt3.ggpht.com/l', 'https://www.youtube.com/post/' + id]);
   assert.deepEqual(community.media, ['https://yt3/large1', 'https://yt3/large2']);
-  assert.ok(Math.abs(Date.now() / 1000 - 172800 - community.createdAt) < 5);
   assert.equal(await get('https://www.youtube.com/post/' + id, page({ pollRenderer: {} })), null);
 });
 
@@ -200,11 +218,36 @@ test('a card is one container: author, text, media, counts, then site, time and 
   assert.deepEqual(containers([post({ stats: {} })])[0].components.map(c => c.type), [9, 12, 10], 'no empty counts block');
 });
 
-test('Reddit and Instagram cards have their own heading and counts', () => {
-  const reddit = texts(containers([post({ platform: 'reddit', author: 'u/a', handle: 'r/b', title: 'T', text: undefined, stats: { likes: '136', replies: '49' } })]));
-  assert.deepEqual(reddit.slice(0, 3), ['**r/b** • Posted by u/a', '## T', '⬆️ 136 upvotes • 💬 49 comments']);
-  const instagram = texts(containers([post({ platform: 'instagram', author: undefined, authorUrl: 'https://i/u', stats: { likes: '18.5K', replies: '337' } })]));
-  assert.deepEqual([instagram[0], instagram[2]], ['**[@u](https://i/u)**', '-# ❤️ 18.5K 💬 337']);
+test('each site has its own heading, counts and footer', () => {
+  const show = over => texts(containers([post({ text: undefined, media: [], stats: { likes: '5', replies: '2', reposts: '1', views: '9' }, ...over })]));
+  assert.deepEqual(show({ platform: 'reddit', author: 'u/a', handle: 'r/b', title: 'T' }).slice(0, 3), ['**r/b** • Posted by u/a', '## T', '⬆️ 5 upvotes • 💬 2 comments']);
+  assert.deepEqual(show({ platform: 'instagram', author: undefined }).slice(0, 2), ['**[@u](https://x.com/u)**', '-# ❤️ 5 💬 2']);
+  assert.deepEqual(show({ platform: 'tiktok' }).slice(0, 2), ['**A** (**[@u](https://x.com/u)**)', '-# ❤️ 5  💬 2  ↪️ 1']);
+  assert.equal(show({ platform: 'bluesky' })[1], '-# 💬 2  🔁 1  ❤️ 5  📊 9');
+  assert.equal(show({ platform: 'facebook' })[1], '-# 👍 5 💬 2');
+  assert.equal(show({ platform: 'threads' })[1], '-# 💬 2  ❤️ 5');
+  assert.equal(show({ platform: 'youtube' })[1], '-# 👍 5');
+  assert.equal(show({ verified: true })[0], '**A ([@u](https://x.com/u))** ☑️');
+  assert.deepEqual(show({ platform: 'twitch', handle: undefined, authorUrl: undefined, title: 'T', clippedBy: 'b_' }),
+    ['**A**', '## T', '-# Twitch • 9 Views • Clipped by b\\_ • [Link](https://x.com/u/status/1)']);
+  assert.deepEqual(show({ platform: 'pixiv', handle: undefined, title: 'T', text: 'd', stats: { bookmarks: '3' } }),
+    ['**[A](https://x.com/u)**\n\n**T**\n\nd', '-# ❤️ 3', '-# Pixiv • <t:100:D> • [Link](https://x.com/u/status/1)']);
+  assert.deepEqual(show({ platform: 'tumblr', handle: undefined, markdown: '**x**', tags: ['a b'], stats: {} }).slice(0, 3), ['**[A](https://x.com/u)** 🔁', '**x**', '-# #a b']);
+});
+
+test('a quoted post is a section of its own, with its picture and media', () => {
+  const [card] = containers([post({ quote: { url: 'https://x.com/q/status/2', author: 'Q', handle: '@q', authorUrl: 'https://x.com/q', avatar: 'https://q/a', text: 'one\ntwo', media: ['https://q/1'] } })]);
+  assert.deepEqual(card.components.map(c => c.type), [9, 12, 14, 9, 12, 10, 10]);
+  assert.equal(card.components[3].components[0].content, '>>> [Quote](https://x.com/q/status/2) from **Q** (**[@q](https://x.com/q)**)\n\none\ntwo');
+  assert.equal(card.components[3].accessory.media.url, 'https://q/a');
+});
+
+test('formatted text: literal characters, safe links, and no marker left open when cut', () => {
+  assert.equal(htmlToMarkdown('<p>a_b [x](y) &lt;@1&gt;</p><a href="javascript:x">c</a>').text, 'a\\_b \\[x\\](y) \\<@1\\>\n\nc');
+  assert.equal(htmlToMarkdown('<h1><b>T</b></h1><ul><li>one</li><li>two</li></ul>').text, '**T**\n\n• one\n• two');
+  const markdown = Array(300).fill('**bold words** [link](https://a.b/c)').join('\n');
+  const body = texts(containers([post({ platform: 'tumblr', markdown })]))[1];
+  assert.ok(body.length <= 3000 && body.endsWith('(https://a.b/c)\n…'), body.slice(-40));
 });
 
 test('adult media is covered unless the channel is age-restricted', () => {
@@ -224,6 +267,8 @@ test('icons are uploaded once to the bot itself, and cards work without them', a
   await loadCardIcons({ application: { id: '5' }, rest });
   assert.equal(icon('x'), '<:card_x:1>');
   assert.equal(icon('like'), '<:card_like:9>');
+  assert.equal(iconImage('x'), 'https://cdn.discordapp.com/emojis/1.png?size=128');
+  assert.equal(containers([post({ avatar: undefined })])[0].components[0].accessory.media.url, iconImage('x'), 'logo when the picture is unknown');
   assert.ok(posted.length > 10 && posted.every(body => body.image.startsWith('data:image/png;base64,') && body.image.length < 340000));
   const before = posted.length;
   await loadCardIcons({ application: { id: '5' }, rest });
@@ -232,10 +277,11 @@ test('icons are uploaded once to the bot itself, and cards work without them', a
   try { await loadCardIcons({ application: { id: '5' }, rest: { get: async () => { throw new Error('403'); } } }); }
   finally { console.warn = warn; }
   assert.equal(icon('like'), '❤️');
+  assert.equal(iconImage('like'), undefined);
 });
 
 test('three very long posts stay within the message limits', () => {
-  const long = post({ text: 'x*'.repeat(9000), quote: { author: 'Q', handle: '@q', text: 'y_'.repeat(9000) }, media: Array(14).fill('https://i/i.jpg') });
+  const long = post({ text: 'x*'.repeat(9000), quote: { author: 'Q', handle: '@q', text: 'y_'.repeat(9000), media: [] }, media: Array(14).fill('https://i/i.jpg') });
   const cards = containers([long, long, long]);
   assert.ok(texts(cards).join('').length <= 4000);
   assert.ok(cards.every(c => c.components.find(x => x.type === 12).items.length === 10));

@@ -1,6 +1,8 @@
 import { MessageCreateOptions } from 'discord.js';
-import { CardIcon, icon } from './icons';
+import { literal } from './html';
+import { CardIcon, icon, iconImage } from './icons';
 import { Post, PostStats, QuotedPost } from './posts';
+import { SupportedSite } from './sites';
 
 // Draws posts as Discord "Components V2" messages: one container per post with the
 // author, text, playable media, counts and time. The installed discord.js version has
@@ -9,35 +11,40 @@ import { Post, PostStats, QuotedPost } from './posts';
 
 const COMPONENTS_V2 = 1 << 15; // message flag; such messages cannot have content or embeds
 const SILENT = 1 << 12; // no push notification
-const SECTION = 9, TEXT = 10, THUMBNAIL = 11, GALLERY = 12, CONTAINER = 17;
+const SECTION = 9, TEXT = 10, THUMBNAIL = 11, GALLERY = 12, SEPARATOR = 14, CONTAINER = 17;
 const MAX_MESSAGE_TEXT = 4000;
 const MAX_GALLERY_ITEMS = 10;
-const FIXED_TEXT_RESERVE = 900; // names, icons, counts and footer of one card
+const FIXED_TEXT_RESERVE = 1000; // names, icons, counts and footer of one card
 const MAX_NAME = 80;
-
-// Post text is shown literally: no formatting, mentions or links with a false label.
-const literal = (text: string) => text.split(/(https?:\/\/[^\s)\]]+)/).map((part, i) => i % 2 ? part : part
-	.replace(/[\\*_~`|[\]<>]/g, '\\$&')
-	.replace(/^(\s*)([#-])/gm, '$1\\$2')).join('');
 
 const shorten = (text: string, max: number) =>
 	text.length <= max ? text : text.slice(0, max - 1).replace(/[\\\ud800-\udbff]+$/, '') + '…';
 
+// Formatted text is cut between two lines, so no bold or link marker stays open.
+const shortenLines = (markdown: string, max: number) => {
+	if (markdown.length <= max) return markdown;
+	const end = markdown.lastIndexOf('\n', max - 2);
+	return end > 0 ? markdown.slice(0, end).trimEnd() + '\n…' : shorten(literal(markdown), max);
+};
+
 const label = (name: string) => shorten(literal(name), MAX_NAME);
 const linked = (name: string, url: string | undefined) => url ? '[' + label(name) + '](' + url + ')' : label(name);
 
-const heading = ({ platform, author, handle, authorUrl }: Partial<Post>) => {
-	if (platform === 'reddit' && handle) return '**' + label(handle) + '** • Posted by ' + label(author ?? '');
-	if (author && handle && author !== handle) return '**' + label(author) + ' (' + linked(handle, authorUrl) + ')**';
-	return '**' + linked(handle ?? author ?? '', authorUrl) + '**';
+// ---------------------------------------------------------------------------
+// What differs between the sites
+// ---------------------------------------------------------------------------
+interface CountStyle { shown: [keyof PostStats, CardIcon][]; gap: string; }
+const DEFAULT_COUNTS: CountStyle = { shown: [['replies', 'reply'], ['reposts', 'repost'], ['likes', 'like'], ['views', 'view']], gap: '  ' };
+const COUNTS: Partial<Record<SupportedSite, CountStyle>> = {
+	tiktok: { shown: [['likes', 'heart'], ['replies', 'tiktok_comment'], ['reposts', 'tiktok_share']], gap: '  ' },
+	instagram: { shown: [['likes', 'heart'], ['replies', 'bubble']], gap: ' ' },
+	facebook: { shown: [['likes', 'thumb'], ['replies', 'comment']], gap: ' ' },
+	threads: { shown: [['replies', 'threads_comment'], ['likes', 'threads_like']], gap: '  ' },
+	pixiv: { shown: [['likes', 'pixiv_like'], ['bookmarks', 'pixiv_bookmark'], ['replies', 'pixiv_comment'], ['views', 'pixiv_view']], gap: '  ' },
+	youtube: { shown: [['likes', 'thumb']], gap: ' ' },
+	twitch: { shown: [], gap: '' }, // in the footer
 };
 
-const quoteText = (quote: QuotedPost, max: number) => {
-	const body = shorten(literal(quote.text ?? ''), max);
-	return [heading(quote), ...body ? body.split('\n') : []].map(line => '> ' + line).join('\n');
-};
-
-const COUNTS: [keyof PostStats, CardIcon][] = [['replies', 'reply'], ['reposts', 'repost'], ['likes', 'like'], ['views', 'view']];
 const counts = ({ platform, stats }: Post) => {
 	if (platform === 'reddit') {
 		return [
@@ -45,45 +52,79 @@ const counts = ({ platform, stats }: Post) => {
 			...stats.replies ? [icon('comment') + ' ' + stats.replies + ' comments'] : [],
 		].join(' • ');
 	}
-	if (platform === 'instagram') {
-		return stats.likes || stats.replies ? '-# ' + [
-			...stats.likes ? [icon('heart') + ' ' + stats.likes] : [],
-			...stats.replies ? [icon('bubble') + ' ' + stats.replies] : [],
-		].join(' ') : '';
-	}
-	const shown = COUNTS.filter(([key]) => stats[key] !== undefined).map(([key, name]) => icon(name) + ' ' + stats[key]);
-	return shown.length ? '-# ' + shown.join('  ') : '';
+	const { shown, gap } = COUNTS[platform] ?? DEFAULT_COUNTS;
+	const values = shown.filter(([key]) => stats[key] !== undefined).map(([key, name]) => icon(name) + ' ' + stats[key]);
+	return values.length ? '-# ' + values.join(gap) : '';
 };
 
+// "Name (@user)" with the handle linked; the brackets are not bold.
+const nameAndHandle = (author: string, handle: string | undefined, url: string | undefined) =>
+	'**' + label(author) + '**' + (handle ? ' (**' + linked(handle, url) + '**)' : '');
+
+const heading = ({ platform, author, handle, authorUrl, verified }: Post) => {
+	if (platform === 'reddit' && handle) return '**' + label(handle) + '** • Posted by ' + label(author ?? '');
+	const name = !author || !handle || author === handle ? '**' + linked(handle ?? author ?? '', authorUrl) + '**'
+		: platform === 'x' ? '**' + label(author) + ' (' + linked(handle, authorUrl) + ')**'
+			: nameAndHandle(author, handle, authorUrl);
+	return name + (verified ? ' ' + icon('verified') : platform === 'tumblr' ? ' ' + icon('reblog') : '');
+};
+
+const footer = ({ platform, stats, clippedBy, createdAt, url }: Post) => '-# ' + [
+	icon(platform as CardIcon),
+	...platform === 'twitch' ? [
+		...stats.views ? [stats.views + ' Views'] : [],
+		...clippedBy ? ['Clipped by ' + label(clippedBy)] : [],
+	] : createdAt ? ['<t:' + createdAt + (platform === 'pixiv' ? ':D>' : ':R>')] : [],
+	'[Link](' + url + ')',
+].join(' • ');
+
+// ---------------------------------------------------------------------------
+// Components
+// ---------------------------------------------------------------------------
 const text = (content: string) => ({ type: TEXT, content });
+
+// Texts with a picture at their right.
+const section = (contents: string[], picture: string | undefined) => picture
+	? [{ type: SECTION, components: contents.map(text), accessory: { type: THUMBNAIL, media: { url: picture } } }]
+	: contents.map(text);
+
+const gallery = (media: string[], spoiler: boolean) => media.length
+	? [{ type: GALLERY, items: media.slice(0, MAX_GALLERY_ITEMS).map(url => ({ media: { url }, spoiler })) }] : [];
+
+const quoteSection = (quote: QuotedPost, maxText: number, spoiler: boolean) => {
+	const source = (quote.url ? '[Quote](' + quote.url + ')' : 'Quote') + ' from ' +
+		nameAndHandle(quote.author, quote.handle, quote.authorUrl);
+	return [
+		{ type: SEPARATOR, divider: true, spacing: 2 },
+		// ">>>" quotes everything after it.
+		...section(['>>> ' + source + (quote.text ? '\n\n' + shorten(literal(quote.text), maxText) : '')], quote.avatar),
+		...gallery(quote.media, spoiler),
+	];
+};
 
 const card = (post: Post, maxText: number, hideSensitive: boolean) => {
 	const available = Math.max(200, maxText - FIXED_TEXT_RESERVE);
 	const half = Math.floor(available / 2);
-	const main = [
-		heading(post),
-		...post.title ? ['## ' + shorten(literal(post.title), Math.min(300, half))] : [],
-		// Discord allows three texts next to a picture, so a quote is added to the post text.
-		[
-			...post.text ? [shorten(literal(post.text), post.quote || post.title ? half : available)] : [],
-			// Every quoted line gains "> ", so its share is kept smaller.
-			...post.quote ? [shorten(quoteText(post.quote, Math.floor(half / 2)), half)] : [],
-		].join('\n'),
-	].filter(Boolean).map(text);
+	const spoiler = hideSensitive && post.sensitive === true;
+	const title = post.title ? shorten(literal(post.title), Math.min(300, half)) : '';
+	const body = post.markdown ? shortenLines(post.markdown, available)
+		: post.text ? shorten(literal(post.text), post.quote || post.title ? half : available) : '';
+	const main = (post.platform === 'pixiv'
+		? [[heading(post), title && '**' + title + '**', body].filter(Boolean).join('\n\n')]
+		: [heading(post), title && '## ' + title, post.markdown ? '' : body]).filter(Boolean);
+	const tags = (post.tags ?? []).map(tag => '#' + literal(tag)).join(' ');
 	const stats = counts(post);
-	const footer = '-# ' + [
-		icon(post.platform as CardIcon),
-		...post.createdAt ? ['<t:' + post.createdAt + ':R>'] : [],
-		'[Link](' + post.url + ')',
-	].join(' • ');
 	return {
 		type: CONTAINER,
 		components: [
-			...post.avatar ? [{ type: SECTION, components: main, accessory: { type: THUMBNAIL, media: { url: post.avatar } } }] : main,
-			...post.media.length ? [{ type: GALLERY, items: post.media.slice(0, MAX_GALLERY_ITEMS)
-				.map(url => ({ media: { url }, spoiler: hideSensitive && post.sensitive === true })) }] : [],
+			// Sites without a known profile picture show their logo, so all cards line up.
+			...section(main, post.avatar ?? iconImage(post.platform as CardIcon)),
+			...post.markdown ? [text(body)] : [],
+			...gallery(post.media, spoiler),
+			...post.quote ? quoteSection(post.quote, half, spoiler) : [],
+			...tags ? [text('-# ' + shorten(tags, 200))] : [],
 			...stats ? [text(stats)] : [],
-			text(footer),
+			text(footer(post)),
 		],
 	};
 };

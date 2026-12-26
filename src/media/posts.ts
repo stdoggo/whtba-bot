@@ -1,4 +1,5 @@
 import { describeError } from '../shared/discord';
+import { htmlToMarkdown, htmlToText, decodeHtml } from './html';
 import { MediaLink, SupportedSite } from './sites';
 
 // Reads the post behind a link, so it can be shown as a card (see cards.ts). X, Bluesky
@@ -6,9 +7,17 @@ import { MediaLink, SupportedSite } from './sites';
 // the bot links to, the same page Discord would build its preview from. Any problem gives
 // null and the caller falls back to the plain converted link.
 
-export interface PostStats { replies?: string; reposts?: string; likes?: string; views?: string; }
+export interface PostStats { replies?: string; reposts?: string; likes?: string; bookmarks?: string; views?: string; }
 
-export interface QuotedPost { author: string; handle?: string; text?: string; }
+export interface QuotedPost {
+	url?: string;
+	author: string;
+	handle?: string;
+	authorUrl?: string;
+	avatar?: string;
+	text?: string;
+	media: string[];
+}
 
 export interface Post {
 	platform: SupportedSite;
@@ -17,12 +26,16 @@ export interface Post {
 	handle?: string; // "@user", or "r/subreddit" on Reddit
 	authorUrl?: string;
 	avatar?: string;
+	verified?: boolean;
 	title?: string;
-	text?: string;
+	text?: string; // plain text
+	markdown?: string; // formatted text, already escaped (instead of text)
+	tags?: string[];
 	quote?: QuotedPost;
 	media: string[]; // image and video URLs
 	sensitive?: boolean; // adult content
 	stats: PostStats;
+	clippedBy?: string; // Twitch: who made the clip
 	createdAt?: number; // Unix seconds
 }
 
@@ -58,19 +71,11 @@ const getter = (fetcher: Fetch): Get => {
 // ---------------------------------------------------------------------------
 // Values
 // ---------------------------------------------------------------------------
-const compact = new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 });
+const compact = new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 2 });
 const count = (value: unknown) => typeof value === 'number' ? compact.format(value) : undefined;
-// "14497" and "3,401" become "14.5K" and "3.4K"; "35.5K" stays.
+// "14497" and "276,850" become "14.5K" and "276.85K"; "35.5K" stays.
 const shortCount = (value: string) => /^\d[\d,]*$/.test(value) ? compact.format(Number(value.replace(/,/g, ''))) : value;
 const seconds = (date: unknown) => Math.floor(Date.parse(String(date)) / 1000) || undefined;
-
-const ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: '\'', nbsp: ' ' };
-const decodeHtml = (text: string) => text.replace(/&(?:#x([\da-f]{1,6})|#(\d{1,7})|(\w+));/gi, (whole, hex, dec, name) => {
-	if (name) return ENTITIES[name.toLowerCase()] ?? whole;
-	const code = hex ? parseInt(hex, 16) : Number(dec);
-	return code <= 0x10ffff ? String.fromCodePoint(code) : whole;
-});
-const htmlToText = (html: string) => decodeHtml(html.replace(/<br\s*\/?>/gi, '\n').replace(/<[^>]*>/g, '')).trim();
 
 const STAT_ICONS: [keyof PostStats, RegExp][] = [
 	['replies', /💬\s*(\d[\d.,]*[KMB]?)/iu],
@@ -162,16 +167,19 @@ const readX: Reader = async (link, get) => {
 	// Polls and articles are only shown in full by the converted link.
 	if (!tweet?.author || tweet.poll || tweet.article) return null;
 	const quote = tweet.quote;
-	const own = tweetMedia(tweet);
 	return {
 		url: tweet.url,
 		author: tweet.author.name,
 		handle: '@' + tweet.author.screen_name,
 		authorUrl: tweet.author.url,
 		avatar: tweet.author.avatar_url ?? undefined,
+		verified: tweet.author.verification?.verified === true,
 		text: tweet.text,
-		quote: quote?.author ? { author: quote.author.name, handle: '@' + quote.author.screen_name, text: quote.text } : undefined,
-		media: own.length ? own : tweetMedia(quote),
+		quote: quote?.author ? {
+			url: quote.url, author: quote.author.name, handle: '@' + quote.author.screen_name, authorUrl: quote.author.url,
+			avatar: quote.author.avatar_url ?? undefined, text: quote.text, media: tweetMedia(quote),
+		} : undefined,
+		media: tweetMedia(tweet),
 		sensitive: Boolean(tweet.possibly_sensitive),
 		stats: { replies: count(tweet.replies), reposts: count(tweet.retweets), likes: count(tweet.likes), views: count(tweet.views) },
 		createdAt: tweet.created_timestamp,
@@ -186,6 +194,14 @@ const blueskyVideo = async (did: string, cid: string, get: Get): Promise<string>
 		`/xrpc/com.atproto.sync.getBlob?did=${encodeURIComponent(did)}&cid=${cid}`;
 };
 
+const blueskyMedia = async (embed: any, did: string, get: Get): Promise<string[]> => {
+	const media = embed?.media ?? embed;
+	const external = media?.external?.uri;
+	if (media?.playlist && media.cid) return [await blueskyVideo(did, media.cid, get)];
+	if (external && /\.gif(?:\?|$)/i.test(external)) return [external];
+	return (media?.images ?? []).map((image: any) => image.fullsize);
+};
+
 const ADULT_LABELS = ['porn', 'sexual', 'nudity', 'graphic-media'];
 
 const readBluesky: Reader = async (link, get) => {
@@ -195,23 +211,26 @@ const readBluesky: Reader = async (link, get) => {
 		['public.api.bsky.app']))?.thread?.post;
 	if (!post?.author) return null;
 	const { author, record, embed } = post;
-	const media = embed?.media ?? embed;
 	const quoted = embed?.record?.record ?? embed?.record;
-	const external: string | undefined = media?.external?.uri;
-	const isGif = external !== undefined && /\.gif(?:\?|$)/i.test(external);
+	const external: string | undefined = (embed?.media ?? embed)?.external?.uri;
+	const [media, quotedMedia] = await Promise.all([
+		blueskyMedia(embed, author.did, get),
+		quoted?.author ? blueskyMedia(quoted.embeds?.[0], quoted.author.did, get) : [],
+	]);
 	return {
 		author: author.displayName || author.handle,
 		handle: '@' + author.handle,
 		authorUrl: 'https://bsky.app/profile/' + author.handle,
 		avatar: author.avatar,
 		// Bluesky shortens links in the text; the link card has the full address.
-		text: [record?.text, external && !isGif && !record?.text?.includes(external) ? external : ''].filter(Boolean).join('\n'),
+		text: [record?.text, external && !media.length && !record?.text?.includes(external) ? external : ''].filter(Boolean).join('\n'),
 		quote: quoted?.author && quoted.value ? {
-			author: quoted.author.displayName || quoted.author.handle, handle: '@' + quoted.author.handle, text: quoted.value.text,
+			url: `https://bsky.app/profile/${quoted.author.handle}/post/${String(quoted.uri).split('/').at(-1)}`,
+			author: quoted.author.displayName || quoted.author.handle, handle: '@' + quoted.author.handle,
+			authorUrl: 'https://bsky.app/profile/' + quoted.author.handle, avatar: quoted.author.avatar,
+			text: quoted.value.text, media: quotedMedia,
 		} : undefined,
-		media: media?.playlist && media.cid
-			? [await blueskyVideo(author.did, media.cid, get)]
-			: isGif ? [external!] : (media?.images ?? []).map((image: any) => image.fullsize),
+		media,
 		sensitive: (post.labels ?? []).some((label: any) => ADULT_LABELS.includes(label.val)),
 		stats: { replies: count(post.replyCount), reposts: count(post.repostCount), likes: count(post.likeCount) },
 		createdAt: seconds(record?.createdAt),
@@ -236,10 +255,10 @@ const readTikTok: Reader = async (link, get) => {
 	const account = status?.account;
 	const media = page.first('og:video') ? pageMedia(page) : attachmentsOf(status);
 	const name = splitName(page.first('og:title'));
+	const handle = account?.username ? '@' + account.username : name.handle;
 	return media.length ? {
-		author: account?.display_name || name.author,
-		handle: account?.username ? '@' + account.username : name.handle,
-		authorUrl: account?.url, avatar: account?.avatar,
+		author: account?.display_name || name.author, handle,
+		authorUrl: handle && 'https://www.tiktok.com/' + handle, avatar: account?.avatar,
 		text: page.first('og:description'), media,
 		stats: parseStats(status?.content), createdAt: seconds(status?.created_at),
 	} : null;
@@ -289,6 +308,8 @@ const readPixiv: Reader = async (link, get) => {
 	const id = /\/statuses\/(\d+)$/.exec(page?.record ?? '')?.[1];
 	const status = id && await getJson(get, 'https://www.phixiv.net/api/v1/statuses/' + id, hosts);
 	if (!status?.account?.display_name || !attachmentsOf(status).length) return null;
+	const artwork = /artworks\/(\d+)/.exec(link.fixed)?.[1];
+	const details = (await getJson(get, 'https://www.pixiv.net/ajax/illust/' + artwork, ['www.pixiv.net']))?.body;
 	// Content: linked title, "by" and linked author, description, "#tag, #tag" line.
 	const [, title, authorUrl, rest] = /^<strong><a[^>]*>(.*?)<\/a><\/strong><br \/>by <a href="([^"]+)">.*?<\/a>(.*)$/s.exec(status.content ?? '') ?? [];
 	const lines = htmlToText(rest ?? '').split('\n');
@@ -296,21 +317,42 @@ const readPixiv: Reader = async (link, get) => {
 	return {
 		author: status.account.display_name, authorUrl, avatar: status.account.avatar,
 		title: title ? htmlToText(title) : undefined, text: lines.join('\n').trim(),
-		media: attachmentsOf(status), sensitive: /#R-18/i.test(tags), createdAt: seconds(status.created_at),
+		media: attachmentsOf(status), sensitive: details?.xRestrict > 0 || /#R-18/i.test(tags),
+		stats: details ? {
+			likes: count(details.likeCount), bookmarks: count(details.bookmarkCount),
+			replies: count(details.commentCount), views: count(details.viewCount),
+		} : {}, createdAt: seconds(status.created_at),
 	};
 };
 
-// The converter draws the whole post, text and reblogs included, as one picture.
+// Every public blog publishes its posts as JSON ("var tumblr_api_read = {...};").
 const readTumblr: Reader = async (link, get) => {
+	const [, blog, id] = new URL(link.fixed).pathname.split('/');
+	const host = blog.toLowerCase() + '.tumblr.com';
+	const response = await get(`https://${host}/api/read/json?id=${id}&debug=1`, [host]).catch(() => null);
+	const data = response && /^var tumblr_api_read = (\{.*\});?\s*$/s.exec(await response.text())?.[1];
+	const post = data ? JSON.parse(data).posts?.[0] : null;
+	const html = post && { regular: post['regular-body'], photo: post['photo-caption'], video: post['video-caption'] }[post.type as string];
+	if (html === null || html === undefined) return drawnTumblrPost(link, get, blog);
+	const photos = post.photos?.length ? post.photos.map((photo: any) => photo['photo-url-1280']) : [post['photo-url-1280']];
+	const body = htmlToMarkdown(html);
+	return {
+		author: post.tumblelog?.title || blog, authorUrl: `https://${host}/`,
+		avatar: post.tumblelog?.avatar_url_512 ?? tumblrAvatar(blog),
+		markdown: [post['regular-title'] ? htmlToMarkdown('<h1>' + post['regular-title'] + '</h1>').text : '', body.text].filter(Boolean).join('\n\n'),
+		tags: post.tags, media: [...photos, ...htmlToMarkdown(post['video-player'] || '').media, ...body.media].filter(Boolean),
+		createdAt: post['unix-timestamp'],
+	};
+};
+
+const tumblrAvatar = (blog: string) => `https://api.tumblr.com/v2/blog/${blog}.tumblr.com/avatar/128`;
+
+// Questions, audio and blogs without public JSON: the converter draws the whole post,
+// text and reblogs included, as one picture.
+const drawnTumblrPost = async (link: MediaLink, get: Get, blog: string): Promise<PostData | null> => {
 	const page = await getPage(get, link.fixed, ['tpmblr.com']);
-	const blog = new URL(link.fixed).pathname.split('/')[1];
 	const media = page ? pageMedia(page) : [];
-	const notes = /^([\d,]+) notes?$/.exec(page?.oembed('author_name') ?? '')?.[1];
-	return media.length ? {
-		author: blog, authorUrl: 'https://www.tumblr.com/' + blog,
-		avatar: `https://api.tumblr.com/v2/blog/${blog}.tumblr.com/avatar/128`,
-		media, stats: notes ? { likes: shortCount(notes) } : {},
-	} : null;
+	return media.length ? { author: blog, authorUrl: 'https://www.tumblr.com/' + blog, avatar: tumblrAvatar(blog), media } : null;
 };
 
 const readFacebook: Reader = async (link, get) => {
@@ -326,22 +368,6 @@ const readFacebook: Reader = async (link, get) => {
 	};
 };
 
-const readTwitch: Reader = async (link, get) => {
-	const page = await getPage(get, link.fixed, ['fxtwitch.seria.moe']);
-	const [, author, title] = /^(.+?) - (.+)$/s.exec(page?.first('og:title') ?? '') ?? [];
-	const video = /"url":"https?:(\/\/fxtwitch\.seria\.moe\/m\/[^"\\]+)"/.exec(page?.html ?? '')?.[1];
-	return page && author ? {
-		author, title, media: video ? ['https:' + video] : pageMedia(page),
-		avatar: /"accessory":\{"type":11,"media":\{"url":"(https:[^"\\]+)"/.exec(page.html)?.[1],
-		stats: parseStats(page.first('og:site_name')),
-		createdAt: Number(/(?:<|\\u003c)t:(\d+):/.exec(page.html)?.[1]) || undefined,
-	} : null;
-};
-
-// YouTube gives only "2 months ago"; Discord then keeps that text up to date.
-const UNIT_SECONDS: Record<string, number> = {
-	second: 1, minute: 60, hour: 3600, day: 86400, week: 604800, month: 2629800, year: 31557600,
-};
 const findKey = (node: any, key: string): any => {
 	if (!node || typeof node !== 'object') return undefined;
 	if (!Array.isArray(node) && key in node) return node[key];
@@ -351,6 +377,25 @@ const findKey = (node: any, key: string): any => {
 	}
 	return undefined;
 };
+const texts = (node: any): string[] => !node || typeof node !== 'object' ? []
+	: [...typeof node.content === 'string' ? [node.content] : [], ...Object.values(node).flatMap(texts)];
+
+const readTwitch: Reader = async (link, get) => {
+	const page = await getPage(get, link.fixed, ['fxtwitch.seria.moe']);
+	const [, author, title] = /^(.+?) - (.+)$/s.exec(page?.first('og:title') ?? '') ?? [];
+	if (!page || !author) return null;
+	// The converter's own card names the clip's maker and has a direct video address.
+	const own = /<script id="discord:component-embed"[^>]*>(.*?)<\/script>/s.exec(page.html)?.[1];
+	const component = own ? JSON.parse(own).component : null;
+	const video: string | undefined = findKey(component, 'items')?.[0]?.media?.url;
+	const maker = /Clipped by \[((?:\\.|[^\]\\])+)\]/.exec(texts(component).join('\n'))?.[1];
+	return {
+		author, title, media: video?.startsWith('http') ? [video.replace(/^http:/, 'https:')] : pageMedia(page),
+		avatar: findKey(component, 'accessory')?.media?.url,
+		stats: parseStats(page.first('og:site_name')), clippedBy: maker?.replace(/\\(.)/g, '$1'),
+	};
+};
+
 const runs = (node: any): string => (node?.runs ?? []).map((run: any) => run.text).join('');
 const largest = (image: any): string | undefined => image?.thumbnails?.at(-1)?.url?.replace(/^\/\//, 'https://');
 
@@ -363,7 +408,6 @@ const readYouTubePost: Reader = async (link, get) => {
 	if (!post || attachment?.pollRenderer || attachment?.quizRenderer) return null;
 	const images = attachment?.postMultiImageRenderer?.images ?? (attachment?.backstageImageRenderer ? [attachment] : []);
 	const video = attachment?.videoRenderer;
-	const [, amount, unit] = /^(\d+) (\w+?)s? ago/.exec(runs(post.publishedTimeText)) ?? [];
 	const path = post.authorEndpoint?.browseEndpoint?.canonicalBaseUrl;
 	return {
 		url: link.fixed,
@@ -372,7 +416,6 @@ const readYouTubePost: Reader = async (link, get) => {
 		text: [runs(post.contentText), video?.videoId ? 'https://youtu.be/' + video.videoId : ''].filter(Boolean).join('\n'),
 		media: [...images.map((item: any) => largest(item.backstageImageRenderer?.image)), largest(video?.thumbnail)].filter(Boolean) as string[],
 		stats: post.voteCount?.simpleText ? { likes: post.voteCount.simpleText } : {},
-		createdAt: UNIT_SECONDS[unit] ? Math.floor(Date.now() / 1000) - Number(amount) * UNIT_SECONDS[unit] : undefined,
 	};
 };
 
@@ -386,7 +429,7 @@ export const fetchPost = async (link: MediaLink, fetcher: Fetch = fetch): Promis
 	if (!reader || new URL(link.fixed).hostname === 'fb.watch') return null;
 	try {
 		const data = await reader(link, getter(fetcher));
-		if (!data || !(data.author || data.handle) || !(data.text || data.title || data.media.length)) return null;
+		if (!data || !(data.author || data.handle) || !(data.text || data.markdown || data.title || data.media.length)) return null;
 		return {
 			...data, platform: link.platform, media: [...new Set(data.media)], stats: data.stats ?? {},
 			url: data.url ?? link.original.split(/[?#]/)[0],
