@@ -5,13 +5,16 @@ import { MediaHelperSettings, defaultMediaHelperSettings, mediaHelperSettings, m
 import { MessageLink, MessagePreview, hasOtherLinks, resolveMessagePreviews } from './message-links';
 import { suppressOriginalEmbeds } from './suppress';
 import { findMediaLinks, MediaLink, proxyEmbedLine } from './sites';
+import { fetchPost, Post } from './posts';
+import { cardMessage } from './cards';
 import { isReactionChannelAllowed } from '../settings/reaction-channels';
 import { breaksMediaOnlyRule } from '../settings/media-only';
 import { ServerSettings } from '../settings/configure';
+import { describeError } from '../shared/discord';
 
-// Replies to social media links with converted links and to Discord message links with
-// quote previews, in one reply. Media is never downloaded or re-encoded: Discord
-// unfurls the third-party URLs.
+// Replies to social media links with post cards, or with converted links where a post
+// cannot be read, and to Discord message links with quote previews. Media is never
+// downloaded or re-encoded: Discord loads the third-party URLs.
 
 export type FixedMediaReplyHandler = (reply: Message, settings: ServerSettings) => Promise<void>;
 
@@ -19,6 +22,7 @@ export interface AutomaticMediaOptions {
 	mediaLinks?: MediaLink[]; // default: the supported links in the message text
 	messageLinks?: MessageLink[]; // Discord message links (see findMessageLinks)
 	onConvertedReply?: FixedMediaReplyHandler; // adds WHTBA's reactions to a converted reply
+	fetchPost?: (link: MediaLink) => Promise<Post | null>;
 	resolvePreviews?: (message: Message, links: MessageLink[]) => Promise<MessagePreview[]>;
 }
 
@@ -80,6 +84,17 @@ const reactToConvertedReply = async (reply: Message, server: ServerSettings | un
 	}
 };
 
+const sendCards = async (message: Message, posts: Post[]): Promise<Message | undefined> => {
+	if (!posts.length) return undefined;
+	try {
+		return await message.reply(cardMessage(posts));
+	}
+	catch (error) {
+		console.warn('Post card could not be sent, sending the converted link instead: ' + describeError(error));
+		return undefined;
+	}
+};
+
 export const handleAutomaticMedia = async (message: Message, prisma: any, options: AutomaticMediaOptions = {}): Promise<AutomaticMediaResult> => {
 	const mediaLinks = options.mediaLinks ?? findMediaLinks(message.content);
 	const messageLinks = options.messageLinks ?? [];
@@ -88,19 +103,24 @@ export const handleAutomaticMedia = async (message: Message, prisma: any, option
 	if (!settings) return NOT_HANDLED;
 	const previews = await previewsFor(message, prisma, messageLinks, settings.preferences, options.resolvePreviews);
 	if (!mediaLinks.length && !previews.length) return NOT_HANDLED;
-	// Converted links first; then each message link (Discord renders it as "#channel ›")
+	const posts = await Promise.all(mediaLinks.map(link => (options.fetchPost ?? fetchPost)(link)));
+	const cards = await sendCards(message, posts.filter((post): post is Post => post !== null));
+	// Discord allows no links with previews next to cards, so the rest is a second reply:
+	// converted links first, then each message link (Discord renders it as "#channel ›")
 	// with its preview below.
-	const reply = await message.reply({
-		content: [...mediaLinks.map(proxyEmbedLine), ...previews.map(preview => preview.link.url)].join('\n\n'),
+	const links = cards ? mediaLinks.filter((_link, i) => !posts[i]) : mediaLinks;
+	const reply = links.length || previews.length ? await message.reply({
+		content: [...links.map(proxyEmbedLine), ...previews.map(preview => preview.link.url)].join('\n\n'),
 		embeds: previews.map(preview => preview.embed),
 		allowedMentions: { parse: [], repliedUser: false },
-	});
+	}) : undefined;
 	// Message link previews have no original embed to replace and get no votes.
 	if (mediaLinks.length) {
+		const converted = [cards, links.length ? reply : undefined].filter((sent): sent is Message => sent !== undefined);
 		// The suppression waits for the original preview to arrive; reactions do not wait for it.
 		await Promise.all([
 			suppressOriginalEmbeds(message),
-			reactToConvertedReply(reply, settings.server, message.channelId, options.onConvertedReply),
+			...converted.map(sent => reactToConvertedReply(sent, settings.server, message.channelId, options.onConvertedReply)),
 		]);
 	}
 	return { handled: true, previewReply: previews.length ? reply : undefined };

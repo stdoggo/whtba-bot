@@ -3,7 +3,10 @@ const { test } = require('node:test');
 require('ts-node/register/transpile-only');
 const { Collection, ChannelType, PermissionFlagsBits } = require('discord.js');
 const { findMessageLinks, buildMessagePreview, canPreview, resolveMessagePreviews } = require('../src/media/message-links');
-const { handleAutomaticMedia } = require('../src/media/automatic');
+const automatic = require('../src/media/automatic');
+// These tests cover the converted-link reply; post cards are tested in post-cards.test.cjs.
+const handleAutomaticMedia = (message, prisma, options) =>
+  automatic.handleAutomaticMedia(message, prisma, { fetchPost: async () => null, ...options });
 const { mediaHelperSettings, messageLinksEnabled } = require('../src/media/settings');
 
 const guild = '123456789012345678';

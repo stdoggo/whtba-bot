@@ -30,10 +30,11 @@ export const isReactionAuthorAllowed = (
 	ownBotId: string | undefined,
 	settings?: Pick<ServerSettings, 'reactToBots'> | null,
 	content?: string | null,
+	isCard = false, // the message is a post card (see media/cards.ts)
 ): boolean => {
 	if (!author?.id) return false;
 	if (ownBotId && author.id === ownBotId) {
-		return settings?.reactToBots === true && isFixedMediaReplyContent(content);
+		return settings?.reactToBots === true && (isCard || isFixedMediaReplyContent(content));
 	}
 	return !author.bot || settings?.reactToBots === true;
 };

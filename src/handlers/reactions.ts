@@ -5,6 +5,7 @@ import { isReactionAuthorAllowed } from '../settings/bot-reactions';
 import { numberExtractRegex } from '../utils';
 import { registerMessage, dislikeAdd, likeAdd, likeRemove, dislikeRemove, RegisterMessageParams } from '../queries/register-message';
 import { getMessageParams } from './message';
+import { isCardMessage } from '../media/cards';
 
 
 export const processReaction = async (client: Client, reaction: MessageReaction | PartialMessageReaction, added: boolean, user: User | PartialUser, prisma: any) => {
@@ -22,7 +23,7 @@ export const processReaction = async (client: Client, reaction: MessageReaction 
 	if (!serverId) return;
 	const serverSettings = await getServerSettings(serverId, prisma);
 	if (!serverSettings || !isReactionChannelAllowed(serverSettings.settings, m.channel.id) ||
-		!isReactionAuthorAllowed(m.author, client.user?.id, serverSettings.settings, m.content)) return;
+		!isReactionAuthorAllowed(m.author, client.user?.id, serverSettings.settings, m.content, isCardMessage(m))) return;
 
 	const likeReaction : string = serverSettings?.settings?.likeReaction;
 	const dislikeReaction : string = serverSettings?.settings?.dislikeReaction;

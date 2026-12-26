@@ -3,7 +3,10 @@ const { test } = require('node:test');
 require('ts-node/register/transpile-only');
 const { findMediaLinks, mediaLinkFromUrl, proxyEmbedLine } = require('../src/media/sites');
 const { mediaHelperSettings, mediaEnabledInChannel } = require('../src/media/settings');
-const { handleAutomaticMedia } = require('../src/media/automatic');
+const automatic = require('../src/media/automatic');
+// These tests cover the converted-link reply; post cards are tested in post-cards.test.cjs.
+const handleAutomaticMedia = (message, prisma, options) =>
+  automatic.handleAutomaticMedia(message, prisma, { fetchPost: async () => null, ...options });
 
 test('X, Reddit, TikTok, Instagram, Bluesky, Twitch, Facebook use external embed URLs', () => {
   const examples = [
