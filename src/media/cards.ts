@@ -1,6 +1,6 @@
 import { MessageCreateOptions } from 'discord.js';
 import { literal } from './html';
-import { CardIcon, icon, iconImage } from './icons';
+import { CardIcon, icon } from './icons';
 import { Post, PostStats, QuotedPost } from './posts';
 import { SupportedSite } from './sites';
 
@@ -58,8 +58,8 @@ const counts = ({ platform, stats }: Post) => {
 };
 
 // "Name (@user)" with the handle linked; the brackets are not bold.
-const nameAndHandle = (author: string, handle: string | undefined, url: string | undefined) =>
-	'**' + label(author) + '**' + (handle ? ' (**' + linked(handle, url) + '**)' : '');
+const nameAndHandle = (author: string | undefined, handle: string | undefined, url: string | undefined) =>
+	author ? '**' + label(author) + '**' + (handle ? ' (**' + linked(handle, url) + '**)' : '') : '**' + linked(handle ?? '', url) + '**';
 
 const heading = ({ platform, author, handle, authorUrl, verified }: Post) => {
 	if (platform === 'reddit' && handle) return '**' + label(handle) + '** • Posted by ' + label(author ?? '');
@@ -117,8 +117,7 @@ const card = (post: Post, maxText: number, hideSensitive: boolean) => {
 	return {
 		type: CONTAINER,
 		components: [
-			// Sites without a known profile picture show their logo, so all cards line up.
-			...section(main, post.avatar ?? iconImage(post.platform as CardIcon)),
+			...section(main, post.avatar),
 			...post.markdown ? [text(body)] : [],
 			...gallery(post.media, spoiler),
 			...post.quote ? quoteSection(post.quote, half, spoiler) : [],

@@ -1,17 +1,18 @@
 import { describeError } from '../shared/discord';
 import { htmlToMarkdown, htmlToText, decodeHtml } from './html';
+import { request } from './request';
 import { MediaLink, SupportedSite } from './sites';
 
-// Reads the post behind a link, so it can be shown as a card (see cards.ts). X, Bluesky
-// and YouTube give the data themselves; the other sites are read from the converter page
-// the bot links to, the same page Discord would build its preview from. Any problem gives
-// null and the caller falls back to the plain converted link.
+// Reads the post behind a link, so it can be shown as a card (see cards.ts). Bluesky,
+// Instagram, Threads, Tumblr and YouTube are asked first themselves; the other sites, and
+// whatever is missing, are read from converter services. Any problem gives null and the
+// caller falls back to the plain converted link.
 
 export interface PostStats { replies?: string; reposts?: string; likes?: string; bookmarks?: string; views?: string; }
 
 export interface QuotedPost {
 	url?: string;
-	author: string;
+	author?: string;
 	handle?: string;
 	authorUrl?: string;
 	avatar?: string;
@@ -42,6 +43,7 @@ export interface Post {
 type Fetch = (url: string, init?: RequestInit) => Promise<Response>;
 
 const TIMEOUT_MS = 6000;
+const FACEBOOK_TIMEOUT_MS = 10_000; // its converter often needs four to six seconds
 const MAX_REDIRECTS = 3;
 // Converters only serve post data to link-preview crawlers.
 const PREVIEW_AGENT = 'Mozilla/5.0 (compatible; Discordbot/2.0; +https://discordapp.com)';
@@ -49,8 +51,8 @@ const PREVIEW_AGENT = 'Mozilla/5.0 (compatible; Discordbot/2.0; +https://discord
 // Pages can redirect or refer to other addresses; only the hosts named by the caller are
 // ever requested. Returns null for anything but a successful response.
 type Get = (url: string, hosts: string[]) => Promise<Response | null>;
-const getter = (fetcher: Fetch): Get => {
-	const signal = AbortSignal.timeout(TIMEOUT_MS);
+const getter = (fetcher: Fetch, timeout: number): Get => {
+	const signal = AbortSignal.timeout(timeout);
 	return async (start, hosts) => {
 		let url = new URL(start);
 		for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
@@ -72,7 +74,7 @@ const getter = (fetcher: Fetch): Get => {
 // Values
 // ---------------------------------------------------------------------------
 const compact = new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 2 });
-const count = (value: unknown) => typeof value === 'number' ? compact.format(value) : undefined;
+const count = (value: unknown) => typeof value === 'number' && value >= 0 ? compact.format(value) : undefined; // hidden counts are -1
 // "14497" and "276,850" become "14.5K" and "276.85K"; "35.5K" stays.
 const shortCount = (value: string) => /^\d[\d,]*$/.test(value) ? compact.format(Number(value.replace(/,/g, ''))) : value;
 const seconds = (date: unknown) => Math.floor(Date.parse(String(date)) / 1000) || undefined;
@@ -151,7 +153,23 @@ const getJson = async (get: Get, url: string | undefined, hosts: string[]): Prom
 };
 const attachmentsOf = (status: any): string[] => (status?.media_attachments ?? []).map((item: any) => item?.url).filter(Boolean);
 const pageMedia = (page: Page) => page.first('og:video') ? [page.first('og:video')!] : page.all('og:image');
+const getText = async (get: Get, url: string, hosts: string[]): Promise<string> => {
+	const response = await get(url, hosts).catch(() => null);
+	return response ? response.text().catch(() => '') : '';
+};
 const lastSegment = (link: MediaLink) => new URL(link.original).pathname.split('/').filter(Boolean).at(-1);
+
+// The first object in the data that passes the test.
+const find = (node: any, matches: (object: any) => boolean): any => {
+	if (!node || typeof node !== 'object') return undefined;
+	if (!Array.isArray(node) && matches(node)) return node;
+	for (const child of Object.values(node)) {
+		const found = find(child, matches);
+		if (found) return found;
+	}
+	return undefined;
+};
+const findKey = (node: any, key: string): any => find(node, object => key in object)?.[key];
 
 // ---------------------------------------------------------------------------
 // Sites
@@ -161,12 +179,28 @@ type Reader = (link: MediaLink, get: Get) => Promise<PostData | null>;
 
 const tweetMedia = (tweet: any): string[] => (tweet?.media?.all ?? []).map((item: any) => item?.url).filter(Boolean);
 
+// A quoted tweet's poll or article, which the converted link does not show either.
+const quotedTweet = (tweet: any): QuotedPost => {
+	const { poll, article, author } = tweet;
+	const pollText = poll ? [
+		...(poll.choices ?? []).map((choice: any) => `• ${choice.label}: ${choice.percentage}%`),
+		...poll.total_votes !== undefined ? [count(poll.total_votes) + ' votes'] : [],
+	].join('\n') : '';
+	// The tweet of an article is often nothing but the article's address or title.
+	const ownText = article && (/^https?:\/\/\S+$/.test(tweet.text ?? '') || tweet.text === article.title) ? '' : tweet.text;
+	const cover = article?.cover_media?.media_info?.original_img_url;
+	return {
+		url: tweet.url, author: author.name, handle: '@' + author.screen_name, authorUrl: author.url, avatar: author.avatar_url ?? undefined,
+		text: [ownText, pollText, article?.title, article?.preview_text].filter(Boolean).join('\n\n'),
+		media: [...tweetMedia(tweet), ...cover ? [cover] : []],
+	};
+};
+
 const readX: Reader = async (link, get) => {
 	const id = /\/status\/(\d+)/.exec(new URL(link.original).pathname)?.[1];
 	const tweet = (await getJson(get, 'https://api.fxtwitter.com/status/' + id, ['api.fxtwitter.com']))?.tweet;
 	// Polls and articles are only shown in full by the converted link.
 	if (!tweet?.author || tweet.poll || tweet.article) return null;
-	const quote = tweet.quote;
 	return {
 		url: tweet.url,
 		author: tweet.author.name,
@@ -175,10 +209,7 @@ const readX: Reader = async (link, get) => {
 		avatar: tweet.author.avatar_url ?? undefined,
 		verified: tweet.author.verification?.verified === true,
 		text: tweet.text,
-		quote: quote?.author ? {
-			url: quote.url, author: quote.author.name, handle: '@' + quote.author.screen_name, authorUrl: quote.author.url,
-			avatar: quote.author.avatar_url ?? undefined, text: quote.text, media: tweetMedia(quote),
-		} : undefined,
+		quote: tweet.quote?.author ? quotedTweet(tweet.quote) : undefined,
 		media: tweetMedia(tweet),
 		sensitive: Boolean(tweet.possibly_sensitive),
 		stats: { replies: count(tweet.replies), reposts: count(tweet.retweets), likes: count(tweet.likes), views: count(tweet.views) },
@@ -264,42 +295,106 @@ const readTikTok: Reader = async (link, get) => {
 	} : null;
 };
 
-// The converter link answers from one of two services at random. One knows the author and
-// the text, the other every item of an album, so both are asked. The second one's record
-// has placeholders for the author, counts and date ("NOT_SET", 0, now): not used.
+const profileUrl = (site: 'instagram' | 'threads', handle: string) =>
+	site === 'threads' ? 'https://www.threads.com/' + handle : 'https://www.instagram.com/' + handle.slice(1) + '/';
+
+// The page Instagram offers for embedding a post on other websites has the post as JSON
+// inside a JSON string. Posts that need a login, for example by age, are left out.
+const embeddedInstagramPost = (html: string): PostData | null => {
+	const context = /"contextJSON":("(?:[^"\\]|\\.)*")/.exec(html)?.[1];
+	const post = context && JSON.parse(JSON.parse(context))?.gql_data?.shortcode_media;
+	if (!post?.owner?.username) return null;
+	const items = post.edge_sidecar_to_children?.edges?.map((edge: any) => edge.node) ?? [post];
+	return {
+		handle: '@' + post.owner.username, avatar: post.owner.profile_pic_url, verified: post.owner.is_verified === true,
+		text: post.edge_media_to_caption?.edges?.[0]?.node?.text,
+		media: items.map((item: any) => item.video_url ?? item.display_url).filter(Boolean),
+		stats: { likes: count(post.edge_liked_by?.count), replies: count(post.edge_media_to_comment?.count) },
+	};
+};
+
+// Instagram's own page can refuse an address that asks often. The converter's two services
+// fill the gaps: one knows the author and the text of most posts, the other every item of
+// an album. The second one's record has placeholders for the author, counts and date
+// ("NOT_SET", 0, now): not used.
 const readInstagram: Reader = async (link, get) => {
 	const { pathname } = new URL(link.fixed);
-	const [details, album] = await Promise.all([
+	const readAlbum = async () => {
+		const page = await getPage(get, 'https://fxig.seria.moe' + pathname, ['fxig.seria.moe']).catch(() => null);
+		const items = attachmentsOf(await getJson(get, page?.record, ['fxig.seria.moe']));
+		return items.length ? items : page?.first('og:video') ? pageMedia(page) : [];
+	};
+	const [own, details, album] = await Promise.all([
+		getText(get, `https://www.instagram.com/p/${pathname.split('/')[2]}/embed/captioned/`, ['www.instagram.com']).then(embeddedInstagramPost).catch(() => null),
 		getPage(get, 'https://eeinstagram.com' + pathname, ['eeinstagram.com']).catch(() => null),
-		getPage(get, 'https://fxig.seria.moe' + pathname, ['fxig.seria.moe']).catch(() => null),
+		readAlbum(),
 	]);
-	const handle = details?.first('twitter:title');
-	if (!details || !handle || !/^@[\w.]+$/.test(handle)) return null;
-	const items = attachmentsOf(await getJson(get, album?.record, ['fxig.seria.moe']));
-	const video = details.first('og:video');
+	const named = /^@[\w.]+$/.test(details?.first('twitter:title') ?? '') ? details! : undefined;
+	const handle = own?.handle ?? named?.first('twitter:title');
+	const video = named?.first('og:video');
 	const isReel = /^\/(?:reels?|tv)\//.test(pathname);
-	// Without its record, an album would silently lose all but one item.
-	const media = items.length ? items : album?.first('og:video') ? pageMedia(album)
+	// The converter's addresses are preferred because Instagram's own expire. Without its
+	// record, the first service would silently show only one item of an album.
+	const media = album.length && album.length >= (own?.media.length ?? 0) ? album : own?.media.length ? own.media
 		: isReel && video ? [new URL(video, 'https://eeinstagram.com').toString()] : [];
 	return media.length ? {
-		handle, authorUrl: 'https://www.instagram.com/' + handle.slice(1) + '/',
-		text: details.first('og:description'), media, createdAt: timeFromShortcode(lastSegment(link)),
+		...own, ...handle ? { handle, authorUrl: profileUrl('instagram', handle) } : { author: 'Instagram' },
+		text: own ? own.text : named?.first('og:description'), media, createdAt: timeFromShortcode(lastSegment(link)),
 	} : null;
 };
 
-const readThreads: Reader = async (link, get) => {
-	const page = await getPage(get, link.fixed, ['fixthreads.seria.moe']);
+const threadsItem = (item: any): string | undefined => item.video_versions?.[0]?.url ?? item.image_versions2?.candidates?.[0]?.url;
+
+// What a post and a quoted post have in common.
+const threadsContent = (post: any) => {
+	const handle = '@' + post.user.username;
+	const preview = post.text_post_app_info?.link_preview_attachment?.url;
+	const address = preview && (/^https:\/\/l\.threads\.(?:com|net)\//.test(preview) ? new URL(preview).searchParams.get('u') : preview);
+	const text: string = post.caption?.text ?? '';
+	return {
+		handle, authorUrl: profileUrl('threads', handle), avatar: post.user.profile_pic_url as string | undefined,
+		text: [text, address && !text.includes(address) ? address : ''].filter(Boolean).join('\n'),
+		media: (post.carousel_media?.length ? post.carousel_media : [post]).map(threadsItem).filter(Boolean) as string[],
+	};
+};
+
+const threadsPagePost = (html: string, code: string): PostData | null => {
+	for (const [, json] of html.matchAll(/<script type="application\/json"[^>]*>(.*?)<\/script>/gs)) {
+		if (!json.includes('"text_post_app_info"') || !json.includes(code)) continue;
+		const post = find(JSON.parse(json), object => object.code === code && object.user?.username && object.text_post_app_info);
+		if (!post) continue;
+		const quoted = post.text_post_app_info.share_info?.quoted_post;
+		return {
+			...threadsContent(post), verified: post.user.is_verified === true,
+			quote: quoted?.user?.username ? { url: `https://www.threads.com/@${quoted.user.username}/post/${quoted.code}`, ...threadsContent(quoted) } : undefined,
+			stats: { replies: count(post.text_post_app_info.direct_reply_count), likes: count(post.like_count) },
+		};
+	}
+	return null;
+};
+
+const convertedThreadsPost = (page: Page | null): PostData | null => {
 	const handle = /^(@[\w.]+)/.exec(page?.first('og:title') ?? '')?.[1];
 	if (!page || !handle) return null;
 	// The page's picture is the profile picture when the post has no media.
 	const hasMedia = page.first('twitter:card') !== 'summary';
-	const text = page.first('og:description');
-	return text || hasMedia ? {
-		handle, authorUrl: 'https://www.threads.com/' + handle,
-		avatar: hasMedia ? undefined : page.first('og:image'),
-		text, media: hasMedia ? pageMedia(page) : [],
-		stats: parseStats(page.oembed('text')), createdAt: timeFromShortcode(lastSegment(link)),
-	} : null;
+	const [text, quoted] = (page.first('og:description') ?? '').split(/\s*↪ Quoting (?=@[\w.]+\n)/);
+	const [, quotedHandle, quotedText] = /^(@[\w.]+)\n(.*)$/s.exec(quoted ?? '') ?? [];
+	return {
+		handle, authorUrl: profileUrl('threads', handle), avatar: hasMedia ? undefined : page.first('og:image'),
+		text, media: hasMedia ? pageMedia(page) : [], stats: parseStats(page.oembed('text')),
+		quote: quotedHandle ? { handle: quotedHandle, authorUrl: profileUrl('threads', quotedHandle), text: quotedText, media: [] } : undefined,
+	};
+};
+
+const readThreads: Reader = async (link, get) => {
+	const code = lastSegment(link) ?? '';
+	const [html, converted] = await Promise.all([
+		getText(get, 'https://www.threads.com' + new URL(link.fixed).pathname, ['www.threads.com']),
+		getPage(get, link.fixed, ['fixthreads.seria.moe']).catch(() => null),
+	]);
+	const post = threadsPagePost(html, code) ?? convertedThreadsPost(converted);
+	return post && { ...post, createdAt: timeFromShortcode(code) };
 };
 
 const readPixiv: Reader = async (link, get) => {
@@ -355,6 +450,12 @@ const drawnTumblrPost = async (link: MediaLink, get: Get, blog: string): Promise
 	return media.length ? { author: blog, authorUrl: 'https://www.tumblr.com/' + blog, avatar: tumblrAvatar(blog), media } : null;
 };
 
+// "😂 👍 415 • 💬 15 • 🔁 9": the total comes after the post's most used reactions.
+const facebookLikes = (site: string): PostStats => {
+	const total = /(\d[\d.,]*[KMB]?)\s*•\s*$/.exec(/^(.*?)💬/mu.exec(site)?.[1] ?? '')?.[1];
+	return total ? { likes: shortCount(total) } : {};
+};
+
 const readFacebook: Reader = async (link, get) => {
 	const page = await getPage(get, link.fixed, ['facebed.seria.moe']);
 	const site = page?.first('og:site_name') ?? '';
@@ -364,19 +465,10 @@ const readFacebook: Reader = async (link, get) => {
 	const [, date, time, zone] = /⌚ (\d{4}\/\d\d\/\d\d) (\d\d:\d\d:\d\d) UTC([+-]\d\d)/.exec(site) ?? [];
 	return {
 		url, author: page.first('og:title'), text: page.first('og:description'), media: pageMedia(page),
-		stats: parseStats(site), createdAt: date ? seconds(`${date.replace(/\//g, '-')}T${time}${zone}:00`) : undefined,
+		stats: { ...parseStats(site), ...facebookLikes(site) }, createdAt: date ? seconds(`${date.replace(/\//g, '-')}T${time}${zone}:00`) : undefined,
 	};
 };
 
-const findKey = (node: any, key: string): any => {
-	if (!node || typeof node !== 'object') return undefined;
-	if (!Array.isArray(node) && key in node) return node[key];
-	for (const child of Object.values(node)) {
-		const found = findKey(child, key);
-		if (found !== undefined) return found;
-	}
-	return undefined;
-};
 const texts = (node: any): string[] => !node || typeof node !== 'object' ? []
 	: [...typeof node.content === 'string' ? [node.content] : [], ...Object.values(node).flatMap(texts)];
 
@@ -424,11 +516,11 @@ const readers: Partial<Record<SupportedSite, Reader>> = {
 	pixiv: readPixiv, tumblr: readTumblr, facebook: readFacebook, twitch: readTwitch,
 };
 
-export const fetchPost = async (link: MediaLink, fetcher: Fetch = fetch): Promise<Post | null> => {
+export const fetchPost = async (link: MediaLink, fetcher: Fetch = request): Promise<Post | null> => {
 	const reader = link.platform === 'youtube' && /\/post\//.test(link.fixed) ? readYouTubePost : readers[link.platform];
 	if (!reader || new URL(link.fixed).hostname === 'fb.watch') return null;
 	try {
-		const data = await reader(link, getter(fetcher));
+		const data = await reader(link, getter(fetcher, link.platform === 'facebook' ? FACEBOOK_TIMEOUT_MS : TIMEOUT_MS));
 		if (!data || !(data.author || data.handle) || !(data.text || data.markdown || data.title || data.media.length)) return null;
 		return {
 			...data, platform: link.platform, media: [...new Set(data.media)], stats: data.stats ?? {},

@@ -31,6 +31,15 @@ const youtubePostId = (url: URL): string | undefined => {
 	return id && /^Ug[\w-]{10,60}$/.test(id) ? id : undefined;
 };
 
+// Older addresses of a Facebook post, as the "/<page>/posts/<id>" form the converter can open.
+const facebookPost = (url: URL): string | undefined => {
+	const [, group, groupPost] = /^\/groups\/([\w.-]+)\/permalink\/(\d+)/.exec(url.pathname) ?? [];
+	if (group) return `/groups/${group}/posts/${groupPost}/`;
+	if (!/^\/(?:story|permalink)\.php$/.test(url.pathname)) return undefined;
+	const page = url.searchParams.get('id') ?? '', id = url.searchParams.get('story_fbid') ?? '';
+	return /^\d+$/.test(page) && /^(?:\d+|pfbid\w+)$/.test(id) ? `/${page}/posts/${id}` : undefined;
+};
+
 export const mediaLinkFromUrl = (raw: string): MediaLink | null => {
 	let url: URL;
 	try { url = new URL(raw); } catch { return null; }
@@ -79,8 +88,9 @@ export const mediaLinkFromUrl = (raw: string): MediaLink | null => {
 	} else if (['twitch.tv','www.twitch.tv','m.twitch.tv'].includes(host) && /\/clip\/[\w-]+\/?$/.test(path)) {
 		platform = 'twitch'; destination = 'fxtwitch.seria.moe';
 	} else if (['facebook.com','www.facebook.com','m.facebook.com','web.facebook.com'].includes(host) &&
-		(/\/(reel|videos|watch|posts|share\/[rvp])\/./.test(path) || url.searchParams.has('v'))) {
+		(facebookPost(url) || /\/(reel|videos|watch|posts|share\/[rvp])\/./.test(path) || url.searchParams.has('v'))) {
 		platform = 'facebook'; destination = 'facebed.seria.moe';
+		url.pathname = facebookPost(url) ?? url.pathname;
 	} else if (host === 'fb.watch') {
 		platform = 'facebook'; // Short link: native preview, requires remote redirect to expand.
 	} else if (['vimeo.com','www.vimeo.com','player.vimeo.com'].includes(host) && /(?:^|\/)\d+(?:\/|$)/.test(path)) {
@@ -138,7 +148,7 @@ export const mediaLabel = (link: MediaLink): string => {
     case 'tumblr': id = segments.find(part => /^\d+$/.test(part)); break;
     case 'youtube': id = after('shorts','post') ?? url.searchParams.get('lb') ?? undefined; break;
     case 'twitch': id = url.hostname === 'clips.twitch.tv' ? segments[0] : after('clip'); break;
-    case 'facebook': id = after('reel','videos','posts','r','v','p') ?? url.searchParams.get('v') ?? undefined;
+    case 'facebook': id = after('reel','videos','posts','permalink','r','v','p') ?? url.searchParams.get('v') ?? url.searchParams.get('story_fbid') ?? undefined;
       if (!id && url.hostname === 'fb.watch') id = segments[0]; break;
     case 'vimeo': id = segments.find(part => /^\d+$/.test(part)); break;
     case 'streamable': id = segments[0]; break;

@@ -1,8 +1,24 @@
 // Small HTML readers for post texts. Tags that are not listed are dropped.
 
-const ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: '\'', nbsp: ' ' };
+const ENTITIES = new Map(Object.entries({
+	amp: '&', lt: '<', gt: '>', quot: '"', apos: '\'', nbsp: ' ', shy: '',
+	lsquo: '‘', rsquo: '’', sbquo: '‚', ldquo: '“', rdquo: '”', bdquo: '„', laquo: '«', raquo: '»', lsaquo: '‹', rsaquo: '›',
+	hellip: '…', ndash: '–', mdash: '—', bull: '•', middot: '·', deg: '°', times: '×', divide: '÷', plusmn: '±',
+	copy: '©', reg: '®', trade: '™', euro: '€', pound: '£', yen: '¥', cent: '¢', sect: '§', para: '¶', iexcl: '¡', iquest: '¿',
+	frac12: '½', frac14: '¼', frac34: '¾', sup2: '²', sup3: '³', larr: '←', rarr: '→', uarr: '↑', darr: '↓', hearts: '♥',
+	szlig: 'ß', aelig: 'æ', AElig: 'Æ', oelig: 'œ', OElig: 'Œ', oslash: 'ø', Oslash: 'Ø', inodot: 'ı', imath: 'ı', Idot: 'İ',
+}));
+// "eacute" is e with an accent: the letter followed by a combining mark.
+const ACCENTS = new Map(Object.entries({
+	grave: '\u0300', acute: '\u0301', circ: '\u0302', tilde: '\u0303', breve: '\u0306', uml: '\u0308', ring: '\u030a', caron: '\u030c', cedil: '\u0327',
+}));
+const namedCharacter = (name: string) => {
+	const [, letter, accent] = /^([a-z])(\w+)$/i.exec(name) ?? [];
+	const mark = ACCENTS.get(accent);
+	return ENTITIES.get(name) ?? ENTITIES.get(name.toLowerCase()) ?? (mark && (letter + mark).normalize('NFC'));
+};
 export const decodeHtml = (text: string) => text.replace(/&(?:#x([\da-f]{1,6})|#(\d{1,7})|(\w+));/gi, (whole, hex, dec, name) => {
-	if (name) return ENTITIES[name.toLowerCase()] ?? whole;
+	if (name) return namedCharacter(name) ?? whole;
 	const code = hex ? parseInt(hex, 16) : Number(dec);
 	return code <= 0x10ffff ? String.fromCodePoint(code) : whole;
 });
@@ -35,7 +51,8 @@ export const htmlToMarkdown = (html: string): { text: string; media: string[] } 
 				continue;
 			}
 			const [, before, inner, after] = /^(\s*)(.*?)(\s*)$/s.exec(content)!;
-			const linked = link ? '[' + inner + '](' + link + ')' : inner;
+			// Discord does not turn a label into a link if it is an address itself.
+			const linked = !link ? inner : /^https?:\/\//.test(inner) ? link : '[' + inner + '](' + link + ')';
 			lines[lines.length - 1] += before + (bold ? '**' + linked + '**' : linked) + after;
 			continue;
 		}

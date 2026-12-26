@@ -20,12 +20,6 @@ export type CardIcon = keyof typeof FALLBACK;
 let uploaded: Partial<Record<string, string>> = {};
 export const icon = (name: CardIcon): string => uploaded['card_' + name] ?? FALLBACK[name];
 
-// The same picture as a web address, or undefined while the icons are unavailable.
-export const iconImage = (name: CardIcon): string | undefined => {
-	const id = /:(\d+)>$/.exec(uploaded['card_' + name] ?? '')?.[1];
-	return id && `https://cdn.discordapp.com/emojis/${id}.png?size=128`;
-};
-
 interface ApplicationEmoji { id: string; name: string; }
 
 export const loadCardIcons = async (client: Pick<Client, 'rest' | 'application'>): Promise<void> => {

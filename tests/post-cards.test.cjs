@@ -2,10 +2,10 @@ const assert = require('node:assert/strict');
 const { test } = require('node:test');
 require('ts-node/register/transpile-only');
 const { MessagePayload } = require('discord.js');
-const { mediaLinkFromUrl } = require('../src/media/sites');
+const { mediaLinkFromUrl, proxyEmbedLine } = require('../src/media/sites');
 const { fetchPost } = require('../src/media/posts');
 const { htmlToMarkdown } = require('../src/media/html');
-const { loadCardIcons, icon, iconImage } = require('../src/media/icons');
+const { loadCardIcons, icon } = require('../src/media/icons');
 const { cardMessage, isCardMessage } = require('../src/media/cards');
 const { handleAutomaticMedia } = require('../src/media/automatic');
 const { isReactionAuthorAllowed } = require('../src/settings/bot-reactions');
@@ -39,6 +39,16 @@ const INSTAGRAM_ALBUM = `<meta property="og:image" content="https://fxig.seria.m
 const THREADS = `<meta property="og:title" content="@zuck on Threads"><meta property="og:description" content="Longer
 text"/><meta name="twitter:card" content="summary" /><meta property="og:image" content="https://scontent.cdninstagram.com/p.jpg" />
 <link href="https://local.milanm.cc/oembed?text=%E2%9D%A4%EF%B8%8F%203%2C401%20likes%20%7C%20%F0%9F%92%AC%20882" type="application/json+oembed">`;
+// Instagram's own embed page and the Threads post page carry the post as JSON.
+const INSTAGRAM_EMBED = 'https://www.instagram.com/p/Dg7zMb7B6I9/embed/captioned/';
+const instagramEmbed = media => '<script>s.handle({"contextJSON":' + JSON.stringify(JSON.stringify({ context: {}, gql_data: { shortcode_media: media && {
+  shortcode: 'Dg7zMb7B6I9', edge_media_to_caption: { edges: [{ node: { text: 'Two for "1"' } }] }, edge_media_to_comment: { count: 337 }, edge_liked_by: { count: 18497 },
+  owner: { username: 'kimmy.aikoo', is_verified: false, profile_pic_url: 'https://scontent.cdninstagram.com/k.jpg' }, ...media } } })) + '});</script>';
+const threadsPost = (code, username, over = {}) => ({ code, text_post_app_info: { direct_reply_count: 46, share_info: { quoted_post: null }, ...over.info },
+  user: { username, is_verified: true, profile_pic_url: 'https://scontent.cdninstagram.com/' + username + '.jpg' }, like_count: 1790,
+  caption: { text: 'text of ' + username }, image_versions2: { candidates: [] }, video_versions: null, carousel_media: null, ...over.post });
+const threadsPage = media => '<script type="application/json" data-sjs>{"params":{"code":"DOMD1yDj9M4"}}</script><script type="application/json" data-sjs>' +
+  JSON.stringify({ require: [[{ result: { data: { media } } }]] }) + '</script>';
 const PIXIV = '<link rel="alternate" type="application/activity+json" href="https://www.phixiv.net/users/2/statuses/288">';
 const PIXIV_STATUS = { created_at: '2022-09-30T15:00:00.000Z', account: { username: '', display_name: 'Artist', avatar: 'https://www.phixiv.net/i/a.jpg' },
   content: '<strong><a href="https://www.pixiv.net/en/artworks/1">Title</a></strong><br />by <a href="https://www.pixiv.net/users/2">Artist</a><br />one<br>two<br />#Nilou, #dancer',
@@ -135,9 +145,79 @@ test('Instagram takes the author from one service and every picture from the oth
   assert.equal(album.createdAt, 1797262910, 'upload time from the post ID, not the placeholder');
   assert.deepEqual(album.stats, {});
   assert.equal(await get(url, { ...details, ...page }), null, 'album unreadable: do not show only one picture');
-  assert.equal(await get(url, { ...page, ...record }), null, 'author unknown');
   const reel = await get('https://www.instagram.com/reel/Dg7zMb7B6I9/', { 'https://eeinstagram.com/reel/Dg7zMb7B6I9/': INSTAGRAM_DETAILS });
   assert.deepEqual(reel.media, ['https://eeinstagram.com/videos/Dg7zMb7B6I9/1?audio=1']);
+});
+
+test('Instagram: its own embed page gives author, picture, counts and media', async () => {
+  const reelUrl = 'https://www.instagram.com/reel/Dg7zMb7B6I9/?jplx=MTZr';
+  const video = instagramEmbed({ video_url: 'https://scontent.cdninstagram.com/v.mp4', display_url: 'https://cover' });
+  // As received for new reels: the author's source does not know them ("Post not found").
+  const unknown = { 'https://eeinstagram.com/reel/Dg7zMb7B6I9/': '<meta name="twitter:title" content="fix instagram embeds"/><meta property="og:description" content="Post not found"/>' };
+  const reel = await get(reelUrl, { ...unknown, [INSTAGRAM_EMBED]: video });
+  assert.deepEqual([reel.handle, reel.avatar, reel.text, reel.createdAt], ['@kimmy.aikoo', 'https://scontent.cdninstagram.com/k.jpg', 'Two for "1"', 1797262910]);
+  assert.deepEqual([reel.media, reel.stats], [['https://scontent.cdninstagram.com/v.mp4'], { likes: '18.5K', replies: '337' }]);
+
+  // The converter's addresses do not expire, so they are preferred.
+  const converted = { 'https://fxig.seria.moe/reel/Dg7zMb7B6I9/': '<meta property="og:video" content="https://fxig.seria.moe/offload/D/0"/>' };
+  assert.deepEqual((await get(reelUrl, { ...unknown, ...converted, [INSTAGRAM_EMBED]: video })).media, ['https://fxig.seria.moe/offload/D/0']);
+  const nameless = await get(reelUrl, { ...unknown, ...converted });
+  assert.deepEqual([nameless.author, nameless.handle, nameless.media], ['Instagram', undefined, ['https://fxig.seria.moe/offload/D/0']], 'still a card');
+  assert.equal(await get(reelUrl, unknown), null);
+  assert.equal(await get(reelUrl, { ...unknown, [INSTAGRAM_EMBED]: instagramEmbed(null) }), null);
+
+  const album = instagramEmbed({ display_url: 'https://1', edge_liked_by: { count: -1 }, edge_sidecar_to_children: { edges: [{ node: { display_url: 'https://1' } }, { node: { display_url: 'https://c', video_url: 'https://2' } }] } });
+  const post = await get('https://www.instagram.com/p/Dg7zMb7B6I9/', { 'https://fxig.seria.moe/p/Dg7zMb7B6I9/': INSTAGRAM_ALBUM, [INSTAGRAM_EMBED]: album });
+  assert.deepEqual(post.media, ['https://1', 'https://2'], 'the whole album although its record is unreadable');
+  assert.deepEqual([post.stats.likes, post.stats.replies], [undefined, '337'], 'hidden likes');
+});
+
+test('Threads: the post page gives the picture, every album item and the quoted post', async () => {
+  const url = 'https://www.threads.net/@mosseri/post/DOMD1yDj9M4?xmt=1', page = 'https://www.threads.com/@mosseri/post/DOMD1yDj9M4';
+  const image = n => ({ image_versions2: { candidates: [{ url: 'https://i/large' + n }, { url: 'https://i/small' }] } });
+  const quoted = threadsPost('Dg8F-OIHbPB', 'edits', { post: image('Q') });
+  const quote = await get(url, { [page]: threadsPage(threadsPost('DOMD1yDj9M4', 'mosseri', { info: { share_info: { quoted_post: quoted } } })) });
+  assert.deepEqual([quote.handle, quote.verified, quote.avatar, quote.text, quote.media], ['@mosseri', true, 'https://scontent.cdninstagram.com/mosseri.jpg', 'text of mosseri', []]);
+  assert.deepEqual([quote.stats, quote.createdAt], [{ replies: '46', likes: '1.79K' }, 1757006319]);
+  assert.deepEqual(quote.quote, { url: 'https://www.threads.com/@edits/post/Dg8F-OIHbPB', handle: '@edits', authorUrl: 'https://www.threads.com/@edits',
+    avatar: 'https://scontent.cdninstagram.com/edits.jpg', text: 'text of edits', media: ['https://i/largeQ'] });
+
+  const album = await get(url, { [page]: threadsPage(threadsPost('DOMD1yDj9M4', 'mosseri', { post: { ...image(0), carousel_media: [image(1), { ...image(2), video_versions: [{ url: 'https://v/2' }] }] } })) });
+  assert.deepEqual([album.media, album.quote], [['https://i/large1', 'https://v/2'], undefined]);
+  const link = await get(url, { [page]: threadsPage(threadsPost('DOMD1yDj9M4', 'mosseri', { info: { link_preview_attachment: { url: 'https://l.threads.com/?u=https%3A%2F%2Fa.b%2Fc&e=1' } } })) });
+  assert.equal(link.text, 'text of mosseri\nhttps://a.b/c');
+
+  // Without the page data the converter is used; it writes the quote into the text.
+  const drawn = THREADS.replace('Longer\ntext', 'own\n\n↪ Quoting @edits\nHi\nthere');
+  const fallback = await get(url, { [page]: '<html></html>', 'https://fixthreads.seria.moe/@mosseri/post/DOMD1yDj9M4': drawn });
+  assert.deepEqual([fallback.text, fallback.quote], ['own', { handle: '@edits', authorUrl: 'https://www.threads.com/@edits', text: 'Hi\nthere', media: [] }]);
+});
+
+test('X: polls and articles of a quoted post are shown', async () => {
+  const quoting = async quote => (await get('https://x.com/user/status/123', { 'https://api.fxtwitter.com/status/123': { ...TWEET, tweet: { ...TWEET.tweet, quote: { ...TWEET.tweet, media: undefined, ...quote } } } })).quote;
+  const poll = await quoting({ text: 'Step down?', poll: { total_votes: 17502391, choices: [{ label: 'Yes', percentage: 57.5 }, { label: 'No', percentage: 42.5 }] } });
+  assert.equal(poll.text, 'Step down?\n\n• Yes: 57.5%\n• No: 42.5%\n17.5M votes');
+  const article = { title: 'A title', preview_text: 'First lines', cover_media: { media_info: { original_img_url: 'https://pbs.twimg.com/c.jpg' } } };
+  const shown = await quoting({ text: 'https://x.com/i/article/1', article });
+  assert.deepEqual([shown.text, shown.media], ['A title\n\nFirst lines', ['https://pbs.twimg.com/c.jpg']]);
+  assert.equal((await quoting({ text: 'Read this', article: { title: 'A title' } })).text, 'Read this\n\nA title');
+});
+
+test('Facebook: likes with any reactions, group posts and old addresses', async () => {
+  const stats = async line => (await get('https://www.facebook.com/reel/1', { 'https://facebed.seria.moe/reel/1': FACEBOOK.replace('👍 ❤️ 1.32K • 💬 2.79K', line) })).stats;
+  assert.deepEqual(await stats('😂 👍 415 • 💬 15 • 🔁 9'), { likes: '415', replies: '15', reposts: '9' });
+  assert.deepEqual(await stats('🥰 1.3K • 💬 0 • 🔁 0'), { likes: '1.3K', replies: '0', reposts: '0' });
+  assert.deepEqual(await stats('💬 15 • 🔁 9'), { replies: '15', reposts: '9' }, 'no reactions, no likes');
+  const fixed = url => mediaLinkFromUrl(url)?.fixed;
+  assert.equal(fixed('https://www.facebook.com/groups/87/permalink/24/?mibextid=x'), 'https://facebed.seria.moe/groups/87/posts/24/');
+  assert.equal(fixed('https://www.facebook.com/groups/87/posts/24/'), 'https://facebed.seria.moe/groups/87/posts/24/');
+  for (const page of ['story', 'permalink']) {
+    const url = `https://m.facebook.com/${page}.php?story_fbid=pfbid02A&id=4&mibextid=x`;
+    assert.equal(fixed(url), 'https://facebed.seria.moe/4/posts/pfbid02A');
+    assert.match(proxyEmbedLine(mediaLinkFromUrl(url)), /^\[`facebook-pfbid02A`\]/);
+  }
+  assert.match(proxyEmbedLine(mediaLinkFromUrl('https://www.facebook.com/groups/87/permalink/24/')), /^\[`facebook-24`\]/);
+  for (const path of ['groups/87', 'groups/87/permalink/', 'story.php?id=4', 'story.php?story_fbid=../x&id=4']) assert.equal(fixed('https://www.facebook.com/' + path), undefined, path);
 });
 
 test('Threads, Pixiv, Tumblr and YouTube community posts', async () => {
@@ -240,11 +320,15 @@ test('a quoted post is a section of its own, with its picture and media', () => 
   assert.deepEqual(card.components.map(c => c.type), [9, 12, 14, 9, 12, 10, 10]);
   assert.equal(card.components[3].components[0].content, '>>> [Quote](https://x.com/q/status/2) from **Q** (**[@q](https://x.com/q)**)\n\none\ntwo');
   assert.equal(card.components[3].accessory.media.url, 'https://q/a');
+  const nameless = containers([post({ quote: { handle: '@q', authorUrl: 'https://x.com/q', media: [] } })]);
+  assert.ok(texts(nameless).includes('>>> Quote from **[@q](https://x.com/q)**'));
 });
 
 test('formatted text: literal characters, safe links, and no marker left open when cut', () => {
   assert.equal(htmlToMarkdown('<p>a_b [x](y) &lt;@1&gt;</p><a href="javascript:x">c</a>').text, 'a\\_b \\[x\\](y) \\<@1\\>\n\nc');
   assert.equal(htmlToMarkdown('<h1><b>T</b></h1><ul><li>one</li><li>two</li></ul>').text, '**T**\n\n• one\n• two');
+  assert.equal(htmlToMarkdown('it&rsquo;s &ldquo;caf&eacute;&rdquo; &Ccedil;&ouml;p &hellip; &bogus; &constructor;').text, 'it’s “café” Çöp … &bogus; &constructor;');
+  assert.equal(htmlToMarkdown('<b><a href="https://a.b/c_d">https://a.b/c...</a></b> <a href="https://a.b/">a.b</a>').text, '**https://a.b/c_d** [a.b](https://a.b/)', 'a link named by an address is shown as its real address');
   const markdown = Array(300).fill('**bold words** [link](https://a.b/c)').join('\n');
   const body = texts(containers([post({ platform: 'tumblr', markdown })]))[1];
   assert.ok(body.length <= 3000 && body.endsWith('(https://a.b/c)\n…'), body.slice(-40));
@@ -267,8 +351,7 @@ test('icons are uploaded once to the bot itself, and cards work without them', a
   await loadCardIcons({ application: { id: '5' }, rest });
   assert.equal(icon('x'), '<:card_x:1>');
   assert.equal(icon('like'), '<:card_like:9>');
-  assert.equal(iconImage('x'), 'https://cdn.discordapp.com/emojis/1.png?size=128');
-  assert.equal(containers([post({ avatar: undefined })])[0].components[0].accessory.media.url, iconImage('x'), 'logo when the picture is unknown');
+  assert.equal(containers([post({ avatar: undefined })])[0].components[0].type, 10, 'no picture when the profile picture is unknown');
   assert.ok(posted.length > 10 && posted.every(body => body.image.startsWith('data:image/png;base64,') && body.image.length < 340000));
   const before = posted.length;
   await loadCardIcons({ application: { id: '5' }, rest });
@@ -277,7 +360,6 @@ test('icons are uploaded once to the bot itself, and cards work without them', a
   try { await loadCardIcons({ application: { id: '5' }, rest: { get: async () => { throw new Error('403'); } } }); }
   finally { console.warn = warn; }
   assert.equal(icon('like'), '❤️');
-  assert.equal(iconImage('like'), undefined);
 });
 
 test('three very long posts stay within the message limits', () => {

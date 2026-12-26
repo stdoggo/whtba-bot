@@ -18,7 +18,7 @@ If a post cannot be read, the bot sends a converted link that Discord previews i
 | Instagram | Card | zzinstagram.com |
 | Threads | Card | fixthreads.seria.moe |
 | Bluesky | Card | bskye.app |
-| Facebook posts and videos | Card | facebed.seria.moe |
+| Facebook posts (also in public groups) and videos | Card | facebed.seria.moe |
 | Tumblr | Card | tpmblr.com |
 | Pixiv | Card | phixiv.net |
 | Twitch clips | Card | fxtwitch.seria.moe |
