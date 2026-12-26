@@ -53,7 +53,7 @@ const card = (post: Post, maxText: number) => {
 	].join('\n');
 	const stats = STAT_LABELS.filter(([key]) => post.stats[key] !== undefined)
 		.map(([key, icon]) => (key === 'likes' && post.platform === 'reddit' ? '⬆️' : icon) + ' ' + post.stats[key]).join('  ');
-	const footer = '-# ' + [
+	const footer = [
 		SITE_NAMES[post.platform] ?? post.platform,
 		...post.createdAt ? ['<t:' + post.createdAt + ':R>'] : [],
 		'[Link](' + post.url + ')',
@@ -63,7 +63,9 @@ const card = (post: Post, maxText: number) => {
 		components: [
 			post.avatar ? { type: SECTION, components: [text(main)], accessory: { type: THUMBNAIL, media: { url: post.avatar } } } : text(main),
 			...post.media.length ? [{ type: GALLERY, items: post.media.slice(0, MAX_GALLERY_ITEMS).map(url => ({ media: { url } })) }] : [],
-			text((stats ? stats + '\n' : '') + footer),
+			// Separate blocks: Discord leaves a gap between them.
+			...stats ? [text(stats)] : [],
+			text(footer),
 		],
 	};
 };

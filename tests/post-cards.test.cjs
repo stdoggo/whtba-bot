@@ -119,13 +119,16 @@ const containers = posts => cardMessage(posts).components.map(c => c.toJSON());
 test('a card is one container: author with avatar, text, media, counts, then site, time and link', () => {
   const [card] = containers([post()]);
   assert.equal(card.type, 17);
-  assert.deepEqual(card.components.map(c => c.type), [9, 12, 10]);
+  assert.deepEqual(card.components.map(c => c.type), [9, 12, 10, 10]);
   assert.equal(card.components[0].accessory.media.url, 'https://a/a.jpg');
   assert.equal(card.components[0].components[0].content, '**A ([@u](https://x.com/u))**\nhi');
   assert.equal(card.components[1].items[0].media.url, 'https://v/v.mp4');
-  assert.equal(card.components[2].content, '💬 0  🔁 0  ❤️ 28  📊 559\n-# X • <t:100:R> • [Link](https://x.com/u/status/1)');
-  assert.ok(texts(containers([post({ platform: 'reddit' })])).at(-1).includes('⬆️ 28'));
-  assert.deepEqual(containers([post({ avatar: undefined, media: [] })])[0].components.map(c => c.type), [10, 10]);
+  assert.equal(card.components[2].content, '💬 0  🔁 0  ❤️ 28  📊 559');
+  // Normal text size, and a block of its own so Discord leaves a gap above it.
+  assert.equal(card.components[3].content, 'X • <t:100:R> • [Link](https://x.com/u/status/1)');
+  assert.ok(texts(containers([post({ platform: 'reddit' })])).at(-2).includes('⬆️ 28'));
+  assert.deepEqual(containers([post({ avatar: undefined, media: [] })])[0].components.map(c => c.type), [10, 10, 10]);
+  assert.deepEqual(containers([post({ stats: {} })])[0].components.map(c => c.type), [9, 12, 10], 'no empty counts block');
 });
 
 test('post text cannot inject formatting, mentions or disguised links; plain links survive', () => {
