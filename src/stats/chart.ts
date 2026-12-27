@@ -1,5 +1,3 @@
-import { readFileSync } from 'node:fs';
-import path from 'node:path';
 import { createCanvas, GlobalFonts } from '@napi-rs/canvas';
 import { Chart, ChartConfiguration, Plugin, registerables } from 'chart.js';
 import { formatNumber } from './format';
@@ -32,9 +30,9 @@ const fontFamily = () => {
 			'C:\\Windows\\Fonts\\segoeui.ttf',
 			'C:\\Windows\\Fonts\\arial.ttf',
 		].filter(Boolean) as string[];
-		for (const file of candidates) {
+		for (const path of candidates) {
 			try {
-				if (GlobalFonts.registerFromPath(file, 'WHTBA Stats')) break;
+				if (GlobalFonts.registerFromPath(path, 'WHTBA Stats')) break;
 			}
 			catch {
 				// Try the next font; Skia falls back to any installed sans-serif font.
@@ -86,27 +84,25 @@ const valueLabels = (horizontal: boolean): Plugin => ({
 	},
 });
 
-const { version } = JSON.parse(readFileSync(path.join(__dirname, '../../package.json'), 'utf8')) as { version: string };
-export const BOT_VERSION = 'Bot Attım v' + version;
-
-// Small muted line in the bottom-right corner of the chart: notes such as "Bot mesajları
-// dahil", then the bot's version.
+// Small muted notes in the bottom-right corner of the chart, e.g. "Bot mesajları dahil".
 const NOTE_SPACE = 22;
 const cornerNotes = (notes: string[]): Plugin => ({
 	id: 'whtba-notes',
 	afterDraw: chart => {
+		if (!notes.length) return;
 		const { ctx } = chart;
 		ctx.save();
 		ctx.fillStyle = COLORS.muted;
 		ctx.font = '13px ' + fontFamily();
 		ctx.textAlign = 'right';
 		ctx.textBaseline = 'bottom';
-		ctx.fillText([...notes, BOT_VERSION].join('  ·  '), chart.width - 12, chart.height - 6);
+		ctx.fillText(notes.join('  ·  '), chart.width - 12, chart.height - 6);
 		ctx.restore();
 	},
 });
 
-const padding = (right: number) => ({ left: 12, right, top: 8, bottom: 8 + NOTE_SPACE });
+const padding = (right: number, notes: string[]) =>
+	({ left: 12, right, top: 8, bottom: 8 + (notes.length ? NOTE_SPACE : 0) });
 
 const render = (config: ChartConfiguration, plugins: Plugin[]): Buffer => {
 	const canvas = createCanvas(WIDTH, HEIGHT);
@@ -162,7 +158,7 @@ export const renderTimeSeries = ({ title, subtitle, labels, values, highlightInd
 			} as any],
 		},
 		options: {
-			layout: { padding: padding(24) },
+			layout: { padding: padding(24, notes) },
 			plugins: titleOptions(title, subtitle),
 			scales: {
 				x: { grid: { display: false }, ticks: { color: COLORS.muted, font: { size: 13 }, maxRotation: 0, autoSkip: true, autoSkipPadding: 14 } },
@@ -190,7 +186,7 @@ export const renderRanking = ({ title, subtitle, labels, values, notes = [] }: R
 		},
 		options: {
 			indexAxis: 'y',
-			layout: { padding: padding(72) },
+			layout: { padding: padding(72, notes) },
 			plugins: titleOptions(title, subtitle),
 			scales: {
 				x: { beginAtZero: true, grid: { color: COLORS.grid }, ticks: { color: COLORS.muted, font: { size: 13 }, precision: 0, callback: (v: any) => formatNumber(Number(v)) } },

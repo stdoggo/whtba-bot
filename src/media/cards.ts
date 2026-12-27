@@ -1,4 +1,5 @@
 import { MessageCreateOptions } from 'discord.js';
+import { BOT_VERSION } from '../shared/version';
 import { literal } from './html';
 import { CardIcon, icon } from './icons';
 import { Post, PostStats, QuotedPost } from './posts';
@@ -76,6 +77,7 @@ const footer = ({ platform, stats, clippedBy, createdAt, url }: Post) => '-# ' +
 		...clippedBy ? ['Clipped by ' + label(clippedBy)] : [],
 	] : createdAt ? ['<t:' + createdAt + (platform === 'pixiv' ? ':D>' : ':R>')] : [],
 	'[Link](' + url + ')',
+	BOT_VERSION, // Discord cannot align text to the right, so it ends the last line
 ].join(' • ');
 
 // ---------------------------------------------------------------------------

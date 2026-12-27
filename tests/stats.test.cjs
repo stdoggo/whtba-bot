@@ -119,7 +119,6 @@ test('Turkish labels', () => {
 
 test('charts render as PNG images', () => {
   const chart = require('../src/stats/chart');
-  assert.equal(chart.BOT_VERSION, 'Bot Attım v' + require('../package.json').version);
   const png = Buffer.from([0x89, 0x50, 0x4e, 0x47]);
   const series = chart.renderTimeSeries({ title: 'Test', subtitle: 'Son 30 gün', labels: ['1 Oca', '2 Oca'], values: [3, 12], highlightIndex: 1 });
   assert.deepEqual(series.subarray(0, 4), png);

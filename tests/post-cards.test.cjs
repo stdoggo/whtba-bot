@@ -8,6 +8,7 @@ const { htmlToMarkdown } = require('../src/media/html');
 const { loadCardIcons, icon } = require('../src/media/icons');
 const { cardMessage, isCardMessage } = require('../src/media/cards');
 const { handleAutomaticMedia } = require('../src/media/automatic');
+const version = ' • Bot Attım v' + require('../package.json').version;
 const { isReactionAuthorAllowed } = require('../src/settings/bot-reactions');
 
 // Trimmed copies of real responses.
@@ -418,7 +419,7 @@ test('a card is one container: author, text, media, counts, then site, time and 
   assert.deepEqual(card.components[0].components.map(c => c.content), ['**A ([@u](https://x.com/u))**', 'hi']);
   assert.equal(card.components[1].items[0].media.url, 'https://v/v.mp4');
   assert.equal(card.components[2].content, '-# 💬 0  🔁 0  ❤️ 28  📊 559');
-  assert.equal(card.components[3].content, '-# X • <t:100:R> • [Link](https://x.com/u/status/1)');
+  assert.equal(card.components[3].content, '-# X • <t:100:R> • [Link](https://x.com/u/status/1)' + version);
   assert.deepEqual(containers([post({ avatar: undefined, media: [] })])[0].components.map(c => c.type), [10, 10, 10, 10]);
   assert.deepEqual(containers([post({ stats: {} })])[0].components.map(c => c.type), [9, 12, 10], 'no empty counts block');
 });
@@ -434,9 +435,9 @@ test('each site has its own heading, counts and footer', () => {
   assert.equal(show({ platform: 'youtube' })[1], '-# 👍 5');
   assert.equal(show({ verified: true })[0], '**A ([@u](https://x.com/u))** ☑️');
   assert.deepEqual(show({ platform: 'twitch', handle: undefined, authorUrl: undefined, title: 'T', clippedBy: 'b_' }),
-    ['**A**', '## T', '-# Twitch • 9 Views • Clipped by b\\_ • [Link](https://x.com/u/status/1)']);
+    ['**A**', '## T', '-# Twitch • 9 Views • Clipped by b\\_ • [Link](https://x.com/u/status/1)' + version]);
   assert.deepEqual(show({ platform: 'pixiv', handle: undefined, title: 'T', text: 'd', stats: { bookmarks: '3' } }),
-    ['**[A](https://x.com/u)**\n\n**T**\n\nd', '-# ❤️ 3', '-# Pixiv • <t:100:D> • [Link](https://x.com/u/status/1)']);
+    ['**[A](https://x.com/u)**\n\n**T**\n\nd', '-# ❤️ 3', '-# Pixiv • <t:100:D> • [Link](https://x.com/u/status/1)' + version]);
   assert.deepEqual(show({ platform: 'tumblr', handle: undefined, markdown: '**x**', tags: ['a b'], stats: {} }).slice(0, 3), ['**[A](https://x.com/u)** 🔁', '**x**', '-# #a b']);
 });
 
