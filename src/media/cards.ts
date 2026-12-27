@@ -70,15 +70,21 @@ const heading = ({ platform, author, handle, authorUrl, verified }: Post) => {
 	return name + (verified ? ' ' + icon('verified') : platform === 'tumblr' ? ' ' + icon('reblog') : '');
 };
 
-const footer = ({ platform, stats, clippedBy, createdAt, url }: Post) => '-# ' + [
-	icon(platform as CardIcon),
-	...platform === 'twitch' ? [
-		...stats.views ? [stats.views + ' Views'] : [],
-		...clippedBy ? ['Clipped by ' + label(clippedBy)] : [],
-	] : createdAt ? ['<t:' + createdAt + (platform === 'pixiv' ? ':D>' : ':R>')] : [],
-	'[Link](' + url + ')',
-	BOT_VERSION, // Discord cannot align text to the right, so it ends the last line
-].join(' • ');
+// Above the post's own media; in the footer of a post without any.
+const postLink = ({ url }: Post) => '**[Link](' + url + ')**';
+
+const footer = (post: Post) => {
+	const { platform, stats, clippedBy, createdAt, media } = post;
+	return '-# ' + [
+		icon(platform as CardIcon),
+		...platform === 'twitch' ? [
+			...stats.views ? [stats.views + ' Views'] : [],
+			...clippedBy ? ['Clipped by ' + label(clippedBy)] : [],
+		] : createdAt ? ['<t:' + createdAt + (platform === 'pixiv' ? ':D>' : ':R>')] : [],
+		...media.length ? [] : [postLink(post)],
+		BOT_VERSION, // Discord cannot align text to the right, so it ends the last line
+	].join(' • ');
+};
 
 // ---------------------------------------------------------------------------
 // Components
@@ -121,7 +127,7 @@ const card = (post: Post, maxText: number, hideSensitive: boolean) => {
 		components: [
 			...section(main, post.avatar),
 			...post.markdown ? [text(body)] : [],
-			...gallery(post.media, spoiler),
+			...post.media.length ? [text(postLink(post)), ...gallery(post.media, spoiler)] : [],
 			...post.quote ? quoteSection(post.quote, half, spoiler) : [],
 			...tags ? [text('-# ' + shorten(tags, 200))] : [],
 			...stats ? [text(stats)] : [],
