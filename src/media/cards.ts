@@ -1,5 +1,4 @@
 import { MessageCreateOptions } from 'discord.js';
-import { BOT_VERSION } from '../shared/version';
 import { literal } from './html';
 import { CardIcon, icon } from './icons';
 import { Post, PostStats, QuotedPost } from './posts';
@@ -62,7 +61,7 @@ const counts = ({ platform, stats }: Post) => {
 const nameAndHandle = (author: string | undefined, handle: string | undefined, url: string | undefined) =>
 	author ? '**' + label(author) + '**' + (handle ? ' (**' + linked(handle, url) + '**)' : '') : '**' + linked(handle ?? '', url) + '**';
 
-const authorLine = ({ platform, author, handle, authorUrl, verified }: Post) => {
+const heading = ({ platform, author, handle, authorUrl, verified }: Post) => {
 	if (platform === 'reddit' && handle) return '**' + label(handle) + '** • Posted by ' + label(author ?? '');
 	const name = !author || !handle || author === handle ? '**' + linked(handle ?? author ?? '', authorUrl) + '**'
 		: platform === 'x' ? '**' + label(author) + ' (' + linked(handle, authorUrl) + ')**'
@@ -70,16 +69,13 @@ const authorLine = ({ platform, author, handle, authorUrl, verified }: Post) => 
 	return name + (verified ? ' ' + icon('verified') : platform === 'tumblr' ? ' ' + icon('reblog') : '');
 };
 
-// The author, and below it the link to the original post.
-const heading = (post: Post) => authorLine(post) + '\n**[Link](' + post.url + ')**';
-
-const footer = ({ platform, stats, clippedBy, createdAt }: Post) => '-# ' + [
+const footer = ({ platform, stats, clippedBy, createdAt, url }: Post) => '-# ' + [
 	icon(platform as CardIcon),
 	...platform === 'twitch' ? [
 		...stats.views ? [stats.views + ' Views'] : [],
 		...clippedBy ? ['Clipped by ' + label(clippedBy)] : [],
 	] : createdAt ? ['<t:' + createdAt + (platform === 'pixiv' ? ':D>' : ':R>')] : [],
-	BOT_VERSION, // Discord cannot align text to the right, so it ends the last line
+	'[Link](' + url + ')',
 ].join(' • ');
 
 // ---------------------------------------------------------------------------
