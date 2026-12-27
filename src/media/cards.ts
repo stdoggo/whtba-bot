@@ -62,7 +62,7 @@ const counts = ({ platform, stats }: Post) => {
 const nameAndHandle = (author: string | undefined, handle: string | undefined, url: string | undefined) =>
 	author ? '**' + label(author) + '**' + (handle ? ' (**' + linked(handle, url) + '**)' : '') : '**' + linked(handle ?? '', url) + '**';
 
-const heading = ({ platform, author, handle, authorUrl, verified }: Post) => {
+const authorLine = ({ platform, author, handle, authorUrl, verified }: Post) => {
 	if (platform === 'reddit' && handle) return '**' + label(handle) + '** • Posted by ' + label(author ?? '');
 	const name = !author || !handle || author === handle ? '**' + linked(handle ?? author ?? '', authorUrl) + '**'
 		: platform === 'x' ? '**' + label(author) + ' (' + linked(handle, authorUrl) + ')**'
@@ -70,21 +70,17 @@ const heading = ({ platform, author, handle, authorUrl, verified }: Post) => {
 	return name + (verified ? ' ' + icon('verified') : platform === 'tumblr' ? ' ' + icon('reblog') : '');
 };
 
-// Above the post's own media; in the footer of a post without any.
-const postLink = ({ url }: Post) => '**[Link](' + url + ')**';
+// The author, and below it the link to the original post.
+const heading = (post: Post) => authorLine(post) + '\n**[Link](' + post.url + ')**';
 
-const footer = (post: Post) => {
-	const { platform, stats, clippedBy, createdAt, media } = post;
-	return '-# ' + [
-		icon(platform as CardIcon),
-		...platform === 'twitch' ? [
-			...stats.views ? [stats.views + ' Views'] : [],
-			...clippedBy ? ['Clipped by ' + label(clippedBy)] : [],
-		] : createdAt ? ['<t:' + createdAt + (platform === 'pixiv' ? ':D>' : ':R>')] : [],
-		...media.length ? [] : [postLink(post)],
-		BOT_VERSION, // Discord cannot align text to the right, so it ends the last line
-	].join(' • ');
-};
+const footer = ({ platform, stats, clippedBy, createdAt }: Post) => '-# ' + [
+	icon(platform as CardIcon),
+	...platform === 'twitch' ? [
+		...stats.views ? [stats.views + ' Views'] : [],
+		...clippedBy ? ['Clipped by ' + label(clippedBy)] : [],
+	] : createdAt ? ['<t:' + createdAt + (platform === 'pixiv' ? ':D>' : ':R>')] : [],
+	BOT_VERSION, // Discord cannot align text to the right, so it ends the last line
+].join(' • ');
 
 // ---------------------------------------------------------------------------
 // Components
@@ -127,7 +123,7 @@ const card = (post: Post, maxText: number, hideSensitive: boolean) => {
 		components: [
 			...section(main, post.avatar),
 			...post.markdown ? [text(body)] : [],
-			...post.media.length ? [text(postLink(post)), ...gallery(post.media, spoiler)] : [],
+			...gallery(post.media, spoiler),
 			...post.quote ? quoteSection(post.quote, half, spoiler) : [],
 			...tags ? [text('-# ' + shorten(tags, 200))] : [],
 			...stats ? [text(stats)] : [],

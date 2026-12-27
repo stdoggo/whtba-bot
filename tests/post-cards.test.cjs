@@ -407,48 +407,46 @@ test('failures, foreign redirects and native-player sites give no card', async (
 
 const post = (over = {}) => ({ platform: 'x', url: 'https://x.com/u/status/1', author: 'A', handle: '@u', authorUrl: 'https://x.com/u',
   avatar: 'https://a/a.jpg', text: 'hi', media: ['https://v/v.mp4'], stats: { replies: '0', reposts: '0', likes: '28', views: '559' }, createdAt: 100, ...over });
+const link = '\n**[Link](https://x.com/u/status/1)**'; // below the author
 const texts = node => Array.isArray(node) ? node.flatMap(texts) : node && typeof node === 'object'
   ? [...(node.type === 10 ? [node.content] : []), ...Object.values(node).flatMap(texts)] : [];
 const containers = posts => cardMessage(posts).components.map(c => c.toJSON());
 
-test('a card is one container: author, text, link, media, counts, then site and time', () => {
+test('a card is one container: author and link, text, media, counts, then site and time', () => {
   const [card] = containers([post()]);
   assert.equal(card.type, 17);
-  assert.deepEqual(card.components.map(c => c.type), [9, 10, 12, 10, 10]);
+  assert.deepEqual(card.components.map(c => c.type), [9, 12, 10, 10]);
   assert.equal(card.components[0].accessory.media.url, 'https://a/a.jpg');
-  assert.deepEqual(card.components[0].components.map(c => c.content), ['**A ([@u](https://x.com/u))**', 'hi']);
-  assert.equal(card.components[1].content, '**[Link](https://x.com/u/status/1)**', 'right above the media');
-  assert.equal(card.components[2].items[0].media.url, 'https://v/v.mp4');
-  assert.equal(card.components[3].content, '-# 💬 0  🔁 0  ❤️ 28  📊 559');
-  assert.equal(card.components[4].content, '-# X • <t:100:R>' + version);
-  const [plain] = containers([post({ avatar: undefined, media: [] })]);
-  assert.deepEqual(plain.components.map(c => c.type), [10, 10, 10, 10]);
-  assert.equal(plain.components[3].content, '-# X • <t:100:R> • **[Link](https://x.com/u/status/1)**' + version, 'without media the link stays at the end');
-  assert.deepEqual(containers([post({ stats: {} })])[0].components.map(c => c.type), [9, 10, 12, 10], 'no empty counts block');
+  assert.deepEqual(card.components[0].components.map(c => c.content), ['**A ([@u](https://x.com/u))**' + link, 'hi']);
+  assert.equal(card.components[1].items[0].media.url, 'https://v/v.mp4');
+  assert.equal(card.components[2].content, '-# 💬 0  🔁 0  ❤️ 28  📊 559');
+  assert.equal(card.components[3].content, '-# X • <t:100:R>' + version);
+  assert.deepEqual(containers([post({ avatar: undefined, media: [] })])[0].components.map(c => c.type), [10, 10, 10, 10]);
+  assert.deepEqual(containers([post({ stats: {} })])[0].components.map(c => c.type), [9, 12, 10], 'no empty counts block');
 });
 
 test('each site has its own heading, counts and footer', () => {
   const show = over => texts(containers([post({ text: undefined, media: [], stats: { likes: '5', replies: '2', reposts: '1', views: '9' }, ...over })]));
-  assert.deepEqual(show({ platform: 'reddit', author: 'u/a', handle: 'r/b', title: 'T' }).slice(0, 3), ['**r/b** • Posted by u/a', '## T', '⬆️ 5 upvotes • 💬 2 comments']);
-  assert.deepEqual(show({ platform: 'instagram', author: undefined }).slice(0, 2), ['**[@u](https://x.com/u)**', '-# ❤️ 5 💬 2']);
-  assert.deepEqual(show({ platform: 'tiktok' }).slice(0, 2), ['**A** (**[@u](https://x.com/u)**)', '-# ❤️ 5  💬 2  ↪️ 1']);
+  assert.deepEqual(show({ platform: 'reddit', author: 'u/a', handle: 'r/b', title: 'T' }).slice(0, 3), ['**r/b** • Posted by u/a' + link, '## T', '⬆️ 5 upvotes • 💬 2 comments']);
+  assert.deepEqual(show({ platform: 'instagram', author: undefined }).slice(0, 2), ['**[@u](https://x.com/u)**' + link, '-# ❤️ 5 💬 2']);
+  assert.deepEqual(show({ platform: 'tiktok' }).slice(0, 2), ['**A** (**[@u](https://x.com/u)**)' + link, '-# ❤️ 5  💬 2  ↪️ 1']);
   assert.equal(show({ platform: 'bluesky' })[1], '-# 💬 2  🔁 1  ❤️ 5  📊 9');
   assert.equal(show({ platform: 'facebook' })[1], '-# 👍 5 💬 2');
   assert.equal(show({ platform: 'threads' })[1], '-# 💬 2  ❤️ 5');
   assert.equal(show({ platform: 'youtube' })[1], '-# 👍 5');
-  assert.equal(show({ verified: true })[0], '**A ([@u](https://x.com/u))** ☑️');
+  assert.equal(show({ verified: true })[0], '**A ([@u](https://x.com/u))** ☑️' + link);
   assert.deepEqual(show({ platform: 'twitch', handle: undefined, authorUrl: undefined, title: 'T', clippedBy: 'b_' }),
-    ['**A**', '## T', '-# Twitch • 9 Views • Clipped by b\\_ • **[Link](https://x.com/u/status/1)**' + version]);
+    ['**A**' + link, '## T', '-# Twitch • 9 Views • Clipped by b\\_' + version]);
   assert.deepEqual(show({ platform: 'pixiv', handle: undefined, title: 'T', text: 'd', stats: { bookmarks: '3' } }),
-    ['**[A](https://x.com/u)**\n\n**T**\n\nd', '-# ❤️ 3', '-# Pixiv • <t:100:D> • **[Link](https://x.com/u/status/1)**' + version]);
-  assert.deepEqual(show({ platform: 'tumblr', handle: undefined, markdown: '**x**', tags: ['a b'], stats: {} }).slice(0, 3), ['**[A](https://x.com/u)** 🔁', '**x**', '-# #a b']);
+    ['**[A](https://x.com/u)**' + link + '\n\n**T**\n\nd', '-# ❤️ 3', '-# Pixiv • <t:100:D>' + version]);
+  assert.deepEqual(show({ platform: 'tumblr', handle: undefined, markdown: '**x**', tags: ['a b'], stats: {} }).slice(0, 3), ['**[A](https://x.com/u)** 🔁' + link, '**x**', '-# #a b']);
 });
 
 test('a quoted post is a section of its own, with its picture and media', () => {
   const [card] = containers([post({ quote: { url: 'https://x.com/q/status/2', author: 'Q', handle: '@q', authorUrl: 'https://x.com/q', avatar: 'https://q/a', text: 'one\ntwo', media: ['https://q/1'] } })]);
-  assert.deepEqual(card.components.map(c => c.type), [9, 10, 12, 14, 9, 12, 10, 10]);
-  assert.equal(card.components[4].components[0].content, '>>> [Quote](https://x.com/q/status/2) from **Q** (**[@q](https://x.com/q)**)\n\none\ntwo');
-  assert.equal(card.components[4].accessory.media.url, 'https://q/a');
+  assert.deepEqual(card.components.map(c => c.type), [9, 12, 14, 9, 12, 10, 10]);
+  assert.equal(card.components[3].components[0].content, '>>> [Quote](https://x.com/q/status/2) from **Q** (**[@q](https://x.com/q)**)\n\none\ntwo');
+  assert.equal(card.components[3].accessory.media.url, 'https://q/a');
   const nameless = containers([post({ quote: { handle: '@q', authorUrl: 'https://x.com/q', media: [] } })]);
   assert.ok(texts(nameless).includes('>>> Quote from **[@q](https://x.com/q)**'));
 });
