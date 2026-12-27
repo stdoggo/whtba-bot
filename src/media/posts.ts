@@ -1,4 +1,4 @@
-import { describeError } from '../shared/discord';
+import { describeError, sleep } from '../shared/discord';
 import { htmlToMarkdown, htmlToText, decodeHtml } from './html';
 import { request } from './request';
 import { MediaLink, SupportedSite } from './sites';
@@ -53,20 +53,44 @@ const PREVIEW_AGENT = 'Mozilla/5.0 (compatible; Discordbot/2.0; +https://discord
 
 // Pages can redirect or refer to other addresses; only the hosts named by the caller are
 // ever requested. Returns null for anything but a successful response.
+// What went wrong is added to `problems`. A source that fails for a moment is asked again.
 type Get = (url: string, hosts: string[]) => Promise<Response | null>;
-const getter = (fetcher: Fetch, timeout: number): Get => {
+const RETRY_DELAYS = [500, 1500];
+const isTemporary = (status: number) => status >= 500 || status === 429;
+const getter = (fetcher: Fetch, timeout: number, problems: string[]): Get => {
 	const signal = AbortSignal.timeout(timeout);
+	const ask = async (url: URL, init: RequestInit): Promise<Response> => {
+		for (let attempt = 0; ; attempt++) {
+			const last = attempt === RETRY_DELAYS.length || signal.aborted;
+			try {
+				const response = await fetcher(url.toString(), init);
+				if (last || !isTemporary(response.status)) return response;
+				await response.body?.cancel();
+			}
+			catch (error) {
+				if (last || signal.aborted) {
+					const { cause } = error as { cause?: unknown }; // "fetch failed" alone does not say why
+					problems.push(url.hostname + ' ' + describeError(error) + (cause ? ' (' + describeError(cause) + ')' : ''));
+					throw error;
+				}
+			}
+			await sleep(RETRY_DELAYS[attempt]);
+		}
+	};
 	return async (start, hosts) => {
 		let url = new URL(start);
 		for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
 			if (url.protocol !== 'https:' || !hosts.includes(url.hostname)) return null;
-			const response = await fetcher(url.toString(), {
+			const response = await ask(url, {
 				// The cookie answers YouTube's consent page, shown in some countries.
 				headers: { 'User-Agent': PREVIEW_AGENT, ...url.hostname === 'www.youtube.com' ? { Cookie: 'SOCS=CAI' } : {} },
 				redirect: 'manual', signal,
 			});
 			const location = response.headers.get('location');
-			if (response.status < 300 || response.status >= 400 || !location) return response.ok ? response : null;
+			if (response.status < 300 || response.status >= 400 || !location) {
+				if (!response.ok) problems.push(url.hostname + ' ' + response.status);
+				return response.ok ? response : null;
+			}
 			url = new URL(location, url);
 		}
 		return null;
@@ -583,16 +607,22 @@ const readers: Partial<Record<SupportedSite, Reader>> = {
 export const fetchPost = async (link: MediaLink, fetcher: Fetch = request): Promise<Post | null> => {
 	const reader = link.platform === 'youtube' && /\/post\//.test(link.fixed) ? readYouTubePost : readers[link.platform];
 	if (!reader || new URL(link.fixed).hostname === 'fb.watch') return null;
+	const problems: string[] = [];
+	const giveUp = (reason: string) => {
+		console.warn('No post card, sending the converted link instead (' + link.platform + '): ' + reason);
+		return null;
+	};
 	try {
-		const data = await reader(link, getter(fetcher, link.platform === 'facebook' ? FACEBOOK_TIMEOUT_MS : TIMEOUT_MS));
-		if (!data || !(data.author || data.handle) || !(data.text || data.markdown || data.title || data.media.length)) return null;
+		const data = await reader(link, getter(fetcher, link.platform === 'facebook' ? FACEBOOK_TIMEOUT_MS : TIMEOUT_MS, problems));
+		if (!data || !(data.author || data.handle) || !(data.text || data.markdown || data.title || data.media.length)) {
+			return giveUp(problems.join(', ') || 'the source has no complete post');
+		}
 		return {
 			...data, platform: link.platform, media: [...new Set(data.media)], stats: data.stats ?? {},
 			url: data.url ?? link.original.split(/[?#]/)[0],
 		};
 	}
 	catch (error) {
-		console.warn('Post data unavailable, sending the converted link instead (' + link.platform + '): ' + describeError(error));
-		return null;
+		return giveUp(problems.join(', ') || describeError(error));
 	}
 };

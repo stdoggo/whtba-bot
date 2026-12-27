@@ -334,6 +334,33 @@ test('profiles and home pages of the new sites are not converted', () => {
     'https://www.youtube.com/@MrBeast/community', 'https://www.youtube.com/watch?v=AbCdEfGh123']) assert.equal(mediaLinkFromUrl(url), null, url);
 });
 
+test('a source that fails for a moment is asked again; the reason for a missing card is logged', async () => {
+  const link = mediaLinkFromUrl('https://x.com/u/status/1');
+  const tweet = JSON.stringify({ tweet: { url: 'https://x.com/u/status/1', text: 'hi', author: { name: 'U', screen_name: 'u' } } });
+  const run = async answers => {
+    let asked = 0;
+    const logged = [];
+    const warn = console.warn; console.warn = line => logged.push(line);
+    try {
+      const post = await fetchPost(link, async () => {
+        const answer = answers[Math.min(asked++, answers.length - 1)];
+        if (answer instanceof Error) throw answer;
+        return new Response(answer === 200 ? tweet : '{}', { status: answer });
+      });
+      return { text: post?.text, asked, log: logged.join() };
+    } finally { console.warn = warn; }
+  };
+  const reset = new TypeError('fetch failed', { cause: new Error('read ECONNRESET') });
+  assert.deepEqual(await run([500, 200]), { text: 'hi', asked: 2, log: '' });
+  assert.deepEqual(await run([reset, 429, 200]), { text: 'hi', asked: 3, log: '' });
+  const down = await run([500]);
+  assert.deepEqual([down.text, down.asked], [undefined, 3]);
+  assert.match(down.log, /\(x\).*api\.fxtwitter\.com 500/);
+  assert.match((await run([reset])).log, /api\.fxtwitter\.com .*ECONNRESET/);
+  const missing = await run([404]);
+  assert.deepEqual([missing.text, missing.asked], [undefined, 1], 'a deleted post is not asked again');
+});
+
 test('failures, foreign redirects and native-player sites give no card', async () => {
   assert.equal(await get('https://x.com/user/status/123', {}), null);
   assert.equal(await get('https://clips.twitch.tv/Gone', { 'https://fxtwitch.seria.moe/clip/Gone': { redirect: 'https://clips.twitch.tv/Gone' } }), null);
