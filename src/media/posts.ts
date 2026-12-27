@@ -46,6 +46,7 @@ const TIMEOUT_MS = 6000;
 const FACEBOOK_TIMEOUT_MS = 10_000; // its converter often needs four to six seconds
 // Extra wait for the better source once another one has a complete post.
 const OWN_PAGE_WAIT_MS = 3500; // Instagram's and Threads' own pages tell more
+const X_WAIT_MS = 2000; // the first X source also tells the views
 const CONVERTER_WAIT_MS = 300; // only gives more lasting addresses, and never for new posts
 const MAX_REDIRECTS = 3;
 // Converters only serve post data to link-preview crawlers.
@@ -261,9 +262,37 @@ const quotedTweet = (tweet: any): QuotedPost => {
 	};
 };
 
+// The second source's post in the form of the first one. It does not tell the views or
+// whether the account is verified.
+const convertedTweet = (post: any): any => {
+	if (!post?.user_screen_name || !post.user_name) return null;
+	const profile = 'https://x.com/' + post.user_screen_name;
+	const options: { name: string; votes: number; percent: number }[] = post.pollData?.options ?? []; // empty for link previews
+	return {
+		url: profile + '/status/' + post.tweetID, text: post.text, created_timestamp: post.date_epoch,
+		author: {
+			name: post.user_name, screen_name: post.user_screen_name, url: profile,
+			avatar_url: post.user_profile_image_url?.replace(/_normal(?=\.\w+$)/, '_200x200'),
+		},
+		replies: post.replies, retweets: post.retweets, likes: post.likes, possibly_sensitive: post.possibly_sensitive,
+		media: { all: (post.media_extended ?? []).filter((item: any) => item?.id_str) }, // the others are link previews
+		poll: options.length ? {
+			choices: options.map(({ name, percent }) => ({ label: name, percentage: percent })),
+			total_votes: options.reduce((sum, option) => sum + option.votes, 0),
+		} : undefined,
+		article: post.article ? { ...post.article, cover_media: { media_info: { original_img_url: post.article.image } } } : undefined,
+		quote: convertedTweet(post.qrt),
+	};
+};
+
+// Now and then a source does not answer at all, so two independent ones are asked.
 const readX: Reader = async (link, get) => {
 	const id = /\/status\/(\d+)/.exec(new URL(link.original).pathname)?.[1];
-	const tweet = (await getJson(get, 'https://api.fxtwitter.com/status/' + id, ['api.fxtwitter.com']))?.tweet;
+	const [first, second] = await gather<[any, any]>([
+		getJson(get, 'https://api.fxtwitter.com/status/' + id, ['api.fxtwitter.com']).then(answer => answer?.tweet),
+		getJson(get, 'https://api.vxtwitter.com/status/' + id, ['api.vxtwitter.com']).then(convertedTweet),
+	], ([full, other]) => full ? 0 : other ? X_WAIT_MS : undefined);
+	const tweet = first ?? second;
 	// Polls and articles are only shown in full by the converted link.
 	if (!tweet?.author || tweet.poll || tweet.article) return null;
 	return {

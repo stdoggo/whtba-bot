@@ -342,7 +342,8 @@ test('a source that fails for a moment is asked again; the reason for a missing 
     const logged = [];
     const warn = console.warn; console.warn = line => logged.push(line);
     try {
-      const post = await fetchPost(link, async () => {
+      const post = await fetchPost(link, async url => {
+        if (String(url).includes('vxtwitter')) return new Response('', { status: 404 });
         const answer = answers[Math.min(asked++, answers.length - 1)];
         if (answer instanceof Error) throw answer;
         return new Response(answer === 200 ? tweet : '{}', { status: answer });
@@ -359,6 +360,35 @@ test('a source that fails for a moment is asked again; the reason for a missing 
   assert.match((await run([reset])).log, /api\.fxtwitter\.com .*ECONNRESET/);
   const missing = await run([404]);
   assert.deepEqual([missing.text, missing.asked], [undefined, 1], 'a deleted post is not asked again');
+});
+
+test('X: the second source gives the card when the first one does not answer', { timeout: 8000 }, async () => {
+  const link = mediaLinkFromUrl('https://x.com/u/status/1');
+  const base = { user_name: 'U', user_screen_name: 'u', user_profile_image_url: 'https://pbs/7_normal.jpg', tweetID: '1', text: 'hi', replies: 8, retweets: 37,
+    likes: 844, date_epoch: 5, possibly_sensitive: true, article: null, qrt: null, pollData: { options: [] },
+    media_extended: [{ id_str: '3', type: 'video', url: 'https://video/v.mp4' }, { type: 'image', url: 'https://link/preview.jpg' }] };
+  const stalls = signal => new Promise((_resolve, reject) => { signal.addEventListener('abort', () => reject(signal.reason)); });
+  const read = async (second, first = stalls) => {
+    const started = Date.now();
+    const post = await fetchPost(link, async (url, { signal }) => String(url).includes('vxtwitter') ? new Response(JSON.stringify(second)) : first(signal));
+    return [post, Date.now() - started];
+  };
+  const poll = { options: [{ name: 'yes', votes: 3, percent: 75 }, { name: 'no', votes: 1, percent: 25 }] };
+  const [[post, ms], [quoting], [article]] = await Promise.all([
+    read(base), read({ ...base, qrt: { ...base, tweetID: '2', pollData: poll } }), read({ ...base, qrt: { ...base, text: 'T', article: { title: 'T', preview_text: 'P', image: 'https://cover' } } }),
+  ]);
+  assert.ok(ms > 1500 && ms < 3000, 'a short wait for the first source');
+  assert.deepEqual(JSON.parse(JSON.stringify(post)), { url: 'https://x.com/u/status/1', author: 'U', handle: '@u', authorUrl: 'https://x.com/u', avatar: 'https://pbs/7_200x200.jpg',
+    verified: false, text: 'hi', media: ['https://video/v.mp4'], sensitive: true, stats: { replies: '8', reposts: '37', likes: '844' }, createdAt: 5, platform: 'x' });
+  assert.deepEqual([quoting.quote.url, quoting.quote.text], ['https://x.com/u/status/2', 'hi\n\n• yes: 75%\n• no: 25%\n4 votes']);
+  assert.deepEqual([article.quote.text, article.quote.media.at(-1)], ['T\n\nP', 'https://cover']);
+  // A post the first source does not know needs no wait; polls still use the converted link.
+  const missing = async () => new Response('', { status: 404 });
+  const [known, fast] = await read(base, missing);
+  assert.ok(known && fast < 500);
+  const warn = console.warn; console.warn = () => {};
+  try { assert.equal((await read({ ...base, pollData: poll }, missing))[0], null); }
+  finally { console.warn = warn; }
 });
 
 test('failures, foreign redirects and native-player sites give no card', async () => {
