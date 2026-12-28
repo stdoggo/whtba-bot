@@ -294,10 +294,10 @@ const convertedTweet = (post: any): any => {
 // Polls and articles are only shown in full by the converted link.
 const hasCard = (tweet: any): boolean => Boolean(tweet?.author && !tweet.poll && !tweet.article);
 
-// English is left as it is, the server reads it. "qme", "zxx" and "und" stand for posts
+// Turkish is left as it is, the server reads it. "qme", "zxx" and "und" stand for posts
 // without words, such as only a picture or a link.
-const TARGET_LANGUAGE = 'tr';
-const NOT_TRANSLATED = new RegExp('^(' + TARGET_LANGUAGE + '|en|q..|zxx|und|art)$');
+const TARGET_LANGUAGE = 'en';
+const NOT_TRANSLATED = new RegExp('^(' + TARGET_LANGUAGE + '|tr|q..|zxx|und|art)$');
 const needsTranslation = (tweet: any): boolean =>
 	Boolean(tweet?.text && tweet.lang) && !NOT_TRANSLATED.test(tweet.lang);
 const languageNames = new Intl.DisplayNames(['en'], { type: 'language' });
@@ -308,7 +308,10 @@ const translate = (tweet: any, translation: any): { tweet: any; from?: string } 
 	let from = String(translation.source_language ?? tweet.lang);
 	try { from = languageNames.of(from) ?? from; }
 	catch { /* not a language code */ }
-	return { tweet: { ...tweet, text: translation.text.trim() }, from };
+	// Translations have X's short addresses, the post's own text has the real ones.
+	const links = (tweet.raw_text?.facets ?? []).filter((facet: any) => facet?.type === 'url' && facet.original && facet.replacement);
+	const text = links.reduce((result: string, { original, replacement }: any) => result.split(original).join(replacement), translation.text.trim());
+	return { tweet: { ...tweet, text }, from };
 };
 
 // The note's addresses are shortened; its entities tell where they lead.

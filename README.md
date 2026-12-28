@@ -26,7 +26,7 @@ If a post cannot be read, the bot sends a converted link that Discord previews i
 | YouTube Shorts | Link | YouTube player |
 | Vimeo, Streamable, Dailymotion | Link | original link |
 
-- X posts in languages other than Turkish and English are shown in Turkish ("Translated from …" in the last line), and Community Notes are shown below the post.
+- X posts in languages other than Turkish and English are shown in English ("Translated from …" in the last line), and Community Notes are shown below the post.
 - Adult X, Bluesky and Pixiv media is hidden behind a spoiler outside age-restricted channels.
 - The small icons on the cards are uploaded to the bot's own application on first start; they do not use the server's emoji slots.
 - Post data comes from the sites themselves and from the third-party services above, so some details can be missing.
