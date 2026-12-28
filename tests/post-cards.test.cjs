@@ -393,9 +393,9 @@ test('X: the second source gives the card when the first one does not answer', {
 
 test('X: posts in other languages are shown in Turkish, with their language named', { timeout: 8000 }, async () => {
   const link = mediaLinkFromUrl('https://x.com/u/status/1');
-  const full = (over = {}) => ({ url: 'https://x.com/u/status/1', text: 'good morning', lang: 'en', author: { name: 'U', screen_name: 'u' }, views: 5, ...over });
-  const other = (text, over = {}) => ({ user_name: 'U', user_screen_name: 'u', tweetID: '1', text: 'good morning', lang: 'en',
-    translation: text && { source_language: 'EN', destination_language: 'TR', text }, ...over });
+  const full = (over = {}) => ({ url: 'https://x.com/u/status/1', text: 'guten Morgen', lang: 'de', author: { name: 'U', screen_name: 'u' }, views: 5, ...over });
+  const other = (text, over = {}) => ({ user_name: 'U', user_screen_name: 'u', tweetID: '1', text: 'guten Morgen', lang: 'de',
+    translation: text && { source_language: 'DE', destination_language: 'TR', text }, ...over });
   const asked = [];
   const read = async (first, second, delay = 100) => {
     const started = Date.now();
@@ -407,7 +407,7 @@ test('X: posts in other languages are shown in Turkish, with their language name
     });
     return [post, Date.now() - started];
   };
-  const [[post, ms], [quoting], [backup], [failed], [, turkish], [late, lateMs]] = await Promise.all([
+  const [[post, ms], [quoting], [backup], [failed], [, turkish], [late, lateMs], [english, englishMs]] = await Promise.all([
     read(full(), other('günaydın')),
     read(full({ text: 'evet', lang: 'tr', quote: full({ lang: 'ja', text: 'おはよう' }) }),
       other(null, { text: 'evet', lang: 'tr', qrt: other('günaydın', { translation: { source_language: 'ja', destination_language: 'TR', text: 'günaydın' } }) })),
@@ -415,18 +415,20 @@ test('X: posts in other languages are shown in Turkish, with their language name
     read(full(), other(null)),
     read(full({ text: 'günaydın', lang: 'tr' }), other(null), 1000),
     read(full(), other('günaydın'), 4000),
+    read(full({ text: 'good morning', lang: 'en' }), other('günaydın', { text: 'good morning', lang: 'en' }), 1000),
   ]);
   assert.ok(asked.includes('https://api.vxtwitter.com/i/status/1/tr'));
-  assert.deepEqual([post.text, post.translatedFrom, post.stats.views], ['günaydın', 'English', '5']);
+  assert.deepEqual([post.text, post.translatedFrom, post.stats.views], ['günaydın', 'German', '5']);
   assert.ok(ms >= 90 && ms < 1000);
   assert.deepEqual([quoting.text, quoting.quote.text, quoting.translatedFrom], ['evet', 'günaydın', 'Japanese']);
-  assert.deepEqual([backup.text, backup.translatedFrom], ['günaydın', 'English']);
-  assert.deepEqual([failed.text, failed.translatedFrom], ['good morning', undefined]);
+  assert.deepEqual([backup.text, backup.translatedFrom], ['günaydın', 'German']);
+  assert.deepEqual([failed.text, failed.translatedFrom], ['guten Morgen', undefined]);
   assert.ok(turkish < 500, 'a Turkish post does not wait');
-  assert.deepEqual([late.text, late.translatedFrom], ['good morning', undefined]);
+  assert.deepEqual([english.text, english.translatedFrom, englishMs < 500], ['good morning', undefined, true], 'English is not translated');
+  assert.deepEqual([late.text, late.translatedFrom], ['guten Morgen', undefined]);
   assert.ok(lateMs > 1500 && lateMs < 3000, 'a slow translation is not waited for');
   const footer = texts(containers([post])).at(-1);
-  assert.equal(footer, '-# X • [Link](https://x.com/u/status/1) • Translated from English');
+  assert.equal(footer, '-# X • [Link](https://x.com/u/status/1) • Translated from German');
 });
 
 test('X: Community Notes are shown below the post, with their links', async () => {

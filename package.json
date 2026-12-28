@@ -1,6 +1,6 @@
 {
   "name": "whtba-bot",
-  "version": "1.3.16",
+  "version": "1.3.17",
   "description": "bot attım (11/07/2019 07:46)",
   "main": "src/entry.ts",
   "scripts": {

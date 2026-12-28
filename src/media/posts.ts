@@ -294,10 +294,12 @@ const convertedTweet = (post: any): any => {
 // Polls and articles are only shown in full by the converted link.
 const hasCard = (tweet: any): boolean => Boolean(tweet?.author && !tweet.poll && !tweet.article);
 
-// "qme", "zxx" and "und" stand for posts without words, such as only a picture or a link.
+// English is left as it is, the server reads it. "qme", "zxx" and "und" stand for posts
+// without words, such as only a picture or a link.
 const TARGET_LANGUAGE = 'tr';
+const NOT_TRANSLATED = new RegExp('^(' + TARGET_LANGUAGE + '|en|q..|zxx|und|art)$');
 const needsTranslation = (tweet: any): boolean =>
-	Boolean(tweet?.text && tweet.lang) && !new RegExp('^(' + TARGET_LANGUAGE + '|q..|zxx|und|art)$').test(tweet.lang);
+	Boolean(tweet?.text && tweet.lang) && !NOT_TRANSLATED.test(tweet.lang);
 const languageNames = new Intl.DisplayNames(['en'], { type: 'language' });
 
 // The post with the second source's translation, if it has one.
