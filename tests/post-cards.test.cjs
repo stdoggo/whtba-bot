@@ -391,6 +391,63 @@ test('X: the second source gives the card when the first one does not answer', {
   finally { console.warn = warn; }
 });
 
+test('X: posts in other languages are shown in Turkish, with their language named', { timeout: 8000 }, async () => {
+  const link = mediaLinkFromUrl('https://x.com/u/status/1');
+  const full = (over = {}) => ({ url: 'https://x.com/u/status/1', text: 'good morning', lang: 'en', author: { name: 'U', screen_name: 'u' }, views: 5, ...over });
+  const other = (text, over = {}) => ({ user_name: 'U', user_screen_name: 'u', tweetID: '1', text: 'good morning', lang: 'en',
+    translation: text && { source_language: 'EN', destination_language: 'TR', text }, ...over });
+  const asked = [];
+  const read = async (first, second, delay = 100) => {
+    const started = Date.now();
+    const post = await fetchPost(link, async url => {
+      asked.push(String(url));
+      if (!String(url).includes('vxtwitter')) return first ? new Response(JSON.stringify({ tweet: first })) : new Response('', { status: 404 });
+      await new Promise(resolve => setTimeout(resolve, delay));
+      return new Response(JSON.stringify(second));
+    });
+    return [post, Date.now() - started];
+  };
+  const [[post, ms], [quoting], [backup], [failed], [, turkish], [late, lateMs]] = await Promise.all([
+    read(full(), other('günaydın')),
+    read(full({ text: 'evet', lang: 'tr', quote: full({ lang: 'ja', text: 'おはよう' }) }),
+      other(null, { text: 'evet', lang: 'tr', qrt: other('günaydın', { translation: { source_language: 'ja', destination_language: 'TR', text: 'günaydın' } }) })),
+    read(null, other('günaydın')),
+    read(full(), other(null)),
+    read(full({ text: 'günaydın', lang: 'tr' }), other(null), 1000),
+    read(full(), other('günaydın'), 4000),
+  ]);
+  assert.ok(asked.includes('https://api.vxtwitter.com/i/status/1/tr'));
+  assert.deepEqual([post.text, post.translatedFrom, post.stats.views], ['günaydın', 'English', '5']);
+  assert.ok(ms >= 90 && ms < 1000);
+  assert.deepEqual([quoting.text, quoting.quote.text, quoting.translatedFrom], ['evet', 'günaydın', 'Japanese']);
+  assert.deepEqual([backup.text, backup.translatedFrom], ['günaydın', 'English']);
+  assert.deepEqual([failed.text, failed.translatedFrom], ['good morning', undefined]);
+  assert.ok(turkish < 500, 'a Turkish post does not wait');
+  assert.deepEqual([late.text, late.translatedFrom], ['good morning', undefined]);
+  assert.ok(lateMs > 1500 && lateMs < 3000, 'a slow translation is not waited for');
+  const footer = texts(containers([post])).at(-1);
+  assert.equal(footer, '-# X • [Link](https://x.com/u/status/1) • Translated from English');
+});
+
+test('X: Community Notes are shown below the post, with their links', async () => {
+  const text = 'Not *true*.\n\na.com/2023/04/14/non…';
+  const note = { text, entities: [{ fromIndex: 13, toIndex: text.length, ref: { url: 'https://t.co/abc' } }, { fromIndex: 0, toIndex: 5, ref: { url: 'javascript:x' } }] };
+  const link = mediaLinkFromUrl('https://x.com/u/status/1');
+  const read = body => fetchPost(link, async url => String(url).includes('vxtwitter') === Boolean(body.user_name) ? new Response(JSON.stringify(body)) : new Response('', { status: 404 }));
+  const media = { all: [{ url: 'https://v/v.mp4' }] };
+  const full = await read({ tweet: { url: 'https://x.com/u/status/1', text: 'x', lang: 'tr', author: { name: 'U', screen_name: 'u' }, media, community_note: note, quote: { text: 'q', author: { name: 'Q', screen_name: 'q' } } } });
+  const [card] = containers([full]);
+  assert.deepEqual(card.components.map(c => c.type), [10, 10, 12, 14, 10, 14, 10, 10]);
+  assert.equal(card.components[4].content, '>>> **Community Note**\n\nNot \\*true\\*.\n\n[a.com/2023/04/14/non…](https://t.co/abc)');
+  const backup = await read({ user_name: 'U', user_screen_name: 'u', tweetID: '1', text: 'x', communityNote: text });
+  assert.ok(texts(containers([backup])).includes('>>> **Community Note**\n\nNot \\*true\\*.\n\na.com/2023/04/14/non…'));
+  const long = { ...full, text: 'a'.repeat(9000), quote: { ...full.quote, text: 'b'.repeat(9000) }, communityNote: { text: 'c'.repeat(9000), markdown: 'c'.repeat(9000) } };
+  for (const posts of [[long], [long, long], [long, long, long]]) {
+    const all = texts(containers(posts));
+    assert.ok(all.join('').length <= 4000 && all.filter(x => x.includes('Community Note')).every(x => x.length > 60), String(all.join('').length));
+  }
+});
+
 test('failures, foreign redirects and native-player sites give no card', async () => {
   assert.equal(await get('https://x.com/user/status/123', {}), null);
   assert.equal(await get('https://clips.twitch.tv/Gone', { 'https://fxtwitch.seria.moe/clip/Gone': { redirect: 'https://clips.twitch.tv/Gone' } }), null);

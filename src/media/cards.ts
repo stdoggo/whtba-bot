@@ -69,13 +69,14 @@ const heading = ({ platform, author, handle, authorUrl, verified }: Post) => {
 	return name + (verified ? ' ' + icon('verified') : platform === 'tumblr' ? ' ' + icon('reblog') : '');
 };
 
-const footer = ({ platform, stats, clippedBy, createdAt, url }: Post) => '-# ' + [
+const footer = ({ platform, stats, clippedBy, createdAt, url, translatedFrom }: Post) => '-# ' + [
 	icon(platform as CardIcon),
 	...platform === 'twitch' ? [
 		...stats.views ? [stats.views + ' Views'] : [],
 		...clippedBy ? ['Clipped by ' + label(clippedBy)] : [],
 	] : createdAt ? ['<t:' + createdAt + (platform === 'pixiv' ? ':D>' : ':R>')] : [],
 	'[Link](' + url + ')',
+	...translatedFrom ? ['Translated from ' + translatedFrom] : [],
 ].join(' • ');
 
 // ---------------------------------------------------------------------------
@@ -102,8 +103,16 @@ const quoteSection = (quote: QuotedPost, maxText: number, spoiler: boolean) => {
 	];
 };
 
+const noteSection = (content: string) => [
+	{ type: SEPARATOR, divider: true, spacing: 2 },
+	text('>>> **Community Note**\n\n' + content),
+];
+
 const card = (post: Post, maxText: number, hideSensitive: boolean) => {
-	const available = Math.max(200, maxText - FIXED_TEXT_RESERVE);
+	const { communityNote } = post;
+	const maxNote = Math.max(150, Math.floor((maxText - FIXED_TEXT_RESERVE) / 2));
+	const note = !communityNote ? '' : communityNote.markdown.length <= maxNote ? communityNote.markdown : shorten(literal(communityNote.text), maxNote);
+	const available = Math.max(200, maxText - FIXED_TEXT_RESERVE - note.length);
 	const half = Math.floor(available / 2);
 	const spoiler = hideSensitive && post.sensitive === true;
 	const title = post.title ? shorten(literal(post.title), Math.min(300, half)) : '';
@@ -120,6 +129,7 @@ const card = (post: Post, maxText: number, hideSensitive: boolean) => {
 			...section(main, post.avatar),
 			...post.markdown ? [text(body)] : [],
 			...gallery(post.media, spoiler),
+			...note ? noteSection(note) : [],
 			...post.quote ? quoteSection(post.quote, half, spoiler) : [],
 			...tags ? [text('-# ' + shorten(tags, 200))] : [],
 			...stats ? [text(stats)] : [],

@@ -1,5 +1,5 @@
 import { describeError, sleep } from '../shared/discord';
-import { htmlToMarkdown, htmlToText, decodeHtml } from './html';
+import { htmlToMarkdown, htmlToText, decodeHtml, literal } from './html';
 import { request } from './request';
 import { MediaLink, SupportedSite } from './sites';
 
@@ -20,6 +20,8 @@ export interface QuotedPost {
 	media: string[];
 }
 
+export interface CommunityNote { text: string; markdown: string; }
+
 export interface Post {
 	platform: SupportedSite;
 	url: string; // the original post
@@ -35,6 +37,8 @@ export interface Post {
 	quote?: QuotedPost;
 	media: string[]; // image and video URLs
 	sensitive?: boolean; // adult content
+	translatedFrom?: string; // the texts are translations from this language
+	communityNote?: CommunityNote; // X: readers' correction of the post
 	stats: PostStats;
 	clippedBy?: string; // Twitch: who made the clip
 	createdAt?: number; // Unix seconds
@@ -46,7 +50,7 @@ const TIMEOUT_MS = 6000;
 const FACEBOOK_TIMEOUT_MS = 10_000; // its converter often needs four to six seconds
 // Extra wait for the better source once another one has a complete post.
 const OWN_PAGE_WAIT_MS = 3500; // Instagram's and Threads' own pages tell more
-const X_WAIT_MS = 2000; // the first X source also tells the views
+const X_WAIT_MS = 2000; // the first X source also tells the views, the second one translates
 const CONVERTER_WAIT_MS = 300; // only gives more lasting addresses, and never for new posts
 const MAX_REDIRECTS = 3;
 // Converters only serve post data to link-preview crawlers.
@@ -280,9 +284,43 @@ const convertedTweet = (post: any): any => {
 			choices: options.map(({ name, percent }) => ({ label: name, percentage: percent })),
 			total_votes: options.reduce((sum, option) => sum + option.votes, 0),
 		} : undefined,
+		lang: post.lang, translation: post.translation,
+		community_note: post.communityNote ? { text: post.communityNote } : undefined,
 		article: post.article ? { ...post.article, cover_media: { media_info: { original_img_url: post.article.image } } } : undefined,
 		quote: convertedTweet(post.qrt),
 	};
+};
+
+// Polls and articles are only shown in full by the converted link.
+const hasCard = (tweet: any): boolean => Boolean(tweet?.author && !tweet.poll && !tweet.article);
+
+// "qme", "zxx" and "und" stand for posts without words, such as only a picture or a link.
+const TARGET_LANGUAGE = 'tr';
+const needsTranslation = (tweet: any): boolean =>
+	Boolean(tweet?.text && tweet.lang) && !new RegExp('^(' + TARGET_LANGUAGE + '|q..|zxx|und|art)$').test(tweet.lang);
+const languageNames = new Intl.DisplayNames(['en'], { type: 'language' });
+
+// The post with the second source's translation, if it has one.
+const translate = (tweet: any, translation: any): { tweet: any; from?: string } => {
+	if (!needsTranslation(tweet) || !translation?.text?.trim() || translation.text.trim() === tweet.text.trim()) return { tweet };
+	let from = String(translation.source_language ?? tweet.lang);
+	try { from = languageNames.of(from) ?? from; }
+	catch { /* not a language code */ }
+	return { tweet: { ...tweet, text: translation.text.trim() }, from };
+};
+
+// The note's addresses are shortened; its entities tell where they lead.
+const communityNote = (note: any): CommunityNote | undefined => {
+	if (!note?.text) return undefined;
+	const text = String(note.text);
+	let markdown = '', end = 0;
+	for (const { fromIndex, toIndex, ref } of [...note.entities ?? []].sort((a, b) => a.fromIndex - b.fromIndex)) {
+		const label = text.slice(fromIndex, toIndex);
+		if (fromIndex < end || !/^\S+\.\S+$/.test(label) || !/^https:\/\/[^\s()]+$/.test(ref?.url ?? '')) continue;
+		markdown += literal(text.slice(end, fromIndex)) + '[' + literal(label) + '](' + ref.url + ')';
+		end = toIndex;
+	}
+	return { text, markdown: markdown + literal(text.slice(end)) };
 };
 
 // Now and then a source does not answer at all, so two independent ones are asked.
@@ -290,11 +328,12 @@ const readX: Reader = async (link, get) => {
 	const id = /\/status\/(\d+)/.exec(new URL(link.original).pathname)?.[1];
 	const [first, second] = await gather<[any, any]>([
 		getJson(get, 'https://api.fxtwitter.com/status/' + id, ['api.fxtwitter.com']).then(answer => answer?.tweet),
-		getJson(get, 'https://api.vxtwitter.com/status/' + id, ['api.vxtwitter.com']).then(convertedTweet),
-	], ([full, other]) => full ? 0 : other ? X_WAIT_MS : undefined);
-	const tweet = first ?? second;
-	// Polls and articles are only shown in full by the converted link.
-	if (!tweet?.author || tweet.poll || tweet.article) return null;
+		getJson(get, 'https://api.vxtwitter.com/i/status/' + id + '/' + TARGET_LANGUAGE, ['api.vxtwitter.com']).then(convertedTweet),
+	], ([full, other]) => !full ? other ? X_WAIT_MS : undefined
+		: hasCard(full) && (needsTranslation(full) || needsTranslation(full.quote)) ? X_WAIT_MS : 0);
+	const { tweet, from } = translate(first ?? second, second?.translation);
+	const quote = translate(tweet?.quote, second?.quote?.translation);
+	if (!hasCard(tweet)) return null;
 	return {
 		url: tweet.url,
 		author: tweet.author.name,
@@ -303,7 +342,9 @@ const readX: Reader = async (link, get) => {
 		avatar: tweet.author.avatar_url ?? undefined,
 		verified: tweet.author.verification?.verified === true,
 		text: tweet.text,
-		quote: tweet.quote?.author ? quotedTweet(tweet.quote) : undefined,
+		quote: tweet.quote?.author ? quotedTweet(quote.tweet) : undefined,
+		translatedFrom: from ?? quote.from,
+		communityNote: communityNote(tweet.community_note),
 		media: tweetMedia(tweet),
 		sensitive: Boolean(tweet.possibly_sensitive),
 		stats: { replies: count(tweet.replies), reposts: count(tweet.retweets), likes: count(tweet.likes), views: count(tweet.views) },
