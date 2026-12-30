@@ -1,5 +1,5 @@
 import { describeError, sleep } from '../shared/discord';
-import { htmlToMarkdown, htmlToText, decodeHtml, literal } from './html';
+import { htmlToMarkdown, htmlToText, decodeHtml, linkLabel, literal } from './html';
 import { request } from './request';
 import { MediaLink, SupportedSite } from './sites';
 
@@ -51,6 +51,7 @@ const FACEBOOK_TIMEOUT_MS = 10_000; // its converter often needs four to six sec
 // Extra wait for the better source once another one has a complete post.
 const OWN_PAGE_WAIT_MS = 3500; // Instagram's and Threads' own pages tell more
 const X_WAIT_MS = 2000; // the first X source also tells the views, the second one translates
+const GIF_WAIT_MS = 2000;
 const CONVERTER_WAIT_MS = 300; // only gives more lasting addresses, and never for new posts
 const MAX_REDIRECTS = 3;
 // Converters only serve post data to link-preview crawlers.
@@ -207,6 +208,14 @@ const readScripts = async <T>(response: Response, marker: string, parse: (html: 
 		html = html.slice(end + '</script>'.length);
 	}
 };
+// The object that passes the test, from the JSON the page keeps in its scripts.
+const findInScripts = (html: string, marker: string, matches: (object: any) => boolean): any => {
+	for (const [, json] of html.matchAll(/<script type="application\/json"[^>]*>(.*?)<\/script>/gs)) {
+		const found = json.includes(marker) ? find(JSON.parse(json), matches) : undefined;
+		if (found) return found;
+	}
+	return null;
+};
 const lastSegment = (link: MediaLink) => new URL(link.fixed).pathname.split('/').filter(Boolean).at(-1);
 
 // The results of sources asked at the same time; null for those that failed or are late.
@@ -322,10 +331,25 @@ const communityNote = (note: any): CommunityNote | undefined => {
 	for (const { fromIndex, toIndex, ref } of [...note.entities ?? []].sort((a, b) => a.fromIndex - b.fromIndex)) {
 		const label = text.slice(fromIndex, toIndex);
 		if (fromIndex < end || !/^\S+\.\S+$/.test(label) || !/^https:\/\/[^\s()]+$/.test(ref?.url ?? '')) continue;
-		markdown += literal(text.slice(end, fromIndex)) + '[' + literal(label) + '](' + ref.url + ')';
+		markdown += literal(text.slice(end, fromIndex)) + '[' + linkLabel(literal(label)) + '](' + ref.url + ')';
 		end = toIndex;
 	}
 	return { text, markdown: markdown + literal(text.slice(end)) };
+};
+
+// X keeps GIFs as silent videos, which Discord does not play by itself. A converter has
+// them as real GIFs; the video stays if it does not answer in time.
+const withGifs = async (tweet: any, get: Get): Promise<any> => {
+	if (!tweet?.media?.all?.some((item: any) => item?.type === 'gif')) return tweet;
+	const all = await Promise.all(tweet.media.all.map(async (item: any) => {
+		const name = item?.type === 'gif' && /^https:\/\/video\.twimg\.com\/(tweet_video\/[\w-]+)\.mp4/.exec(item.url)?.[1];
+		if (!name) return item;
+		const url = 'https://gif.fxtwitter.com/' + name + '.gif';
+		const response = await Promise.race([get(url, ['gif.fxtwitter.com']).catch(() => null), sleep(GIF_WAIT_MS)]);
+		response?.body?.cancel().catch(() => undefined);
+		return response?.headers.get('content-type') === 'image/gif' ? { ...item, url } : item;
+	}));
+	return { ...tweet, media: { ...tweet.media, all } };
 };
 
 // Now and then a source does not answer at all, so two independent ones are asked.
@@ -339,6 +363,7 @@ const readX: Reader = async (link, get) => {
 	const { tweet, from } = translate(first ?? second, second?.translation);
 	const quote = translate(tweet?.quote, second?.quote?.translation);
 	if (!hasCard(tweet)) return null;
+	const [withMedia, quoted] = await Promise.all([withGifs(tweet, get), withGifs(quote.tweet, get)]);
 	return {
 		url: tweet.url,
 		author: tweet.author.name,
@@ -347,10 +372,10 @@ const readX: Reader = async (link, get) => {
 		avatar: tweet.author.avatar_url ?? undefined,
 		verified: tweet.author.verification?.verified === true,
 		text: tweet.text,
-		quote: tweet.quote?.author ? quotedTweet(quote.tweet) : undefined,
+		quote: tweet.quote?.author ? quotedTweet(quoted) : undefined,
 		translatedFrom: from ?? quote.from,
 		communityNote: communityNote(tweet.community_note),
-		media: tweetMedia(tweet),
+		media: tweetMedia(withMedia),
 		sensitive: Boolean(tweet.possibly_sensitive),
 		stats: { replies: count(tweet.replies), reposts: count(tweet.retweets), likes: count(tweet.likes), views: count(tweet.views) },
 		createdAt: tweet.created_timestamp,
@@ -455,7 +480,8 @@ const embeddedInstagramPhoto = (html: string): PostData | null => {
 
 // The page Instagram offers for embedding a post on other websites has the post as JSON
 // inside a JSON string. Posts that need a login, for example by age, are left out.
-const embeddedInstagramPost = (html: string): PostData | null => {
+type InstagramPost = PostData & { hasUntoldVideo?: boolean }; // a video of which only the cover is told
+const embeddedInstagramPost = (html: string): InstagramPost | null => {
 	if (/\bGraphImage\b/.test(html)) return embeddedInstagramPhoto(html);
 	const context = /"contextJSON":("(?:[^"\\]|\\.)*")/.exec(html)?.[1];
 	const post = context && JSON.parse(JSON.parse(context))?.gql_data?.shortcode_media;
@@ -465,8 +491,21 @@ const embeddedInstagramPost = (html: string): PostData | null => {
 		handle: '@' + post.owner.username, avatar: post.owner.profile_pic_url, verified: post.owner.is_verified === true,
 		text: post.edge_media_to_caption?.edges?.[0]?.node?.text,
 		media: items.map((item: any) => item.video_url ?? item.display_url).filter(Boolean),
+		hasUntoldVideo: items.some((item: any) => item.is_video && !item.video_url),
 		stats: { likes: count(post.edge_liked_by?.count || undefined), replies: count(post.edge_media_to_comment?.count || undefined) },
 	};
+};
+
+// The post's normal page tells the videos missing from the embed page. It is only asked for
+// those: it soon wants a login from an address that asks often.
+const instagramVideos = async (code: string, get: Get): Promise<string[] | null> => {
+	for (const kind of ['p', 'reel']) {
+		const response = await get(`https://www.instagram.com/${kind}/${code}/`, ['www.instagram.com']).catch(() => null);
+		const post = response && await readScripts(response, '"video_versions"', html =>
+			findInScripts(html, '"video_versions"', object => object.code === code && (object.carousel_media || object.video_versions))).catch(() => null);
+		if (post) return (post.carousel_media ?? [post]).map(threadsItem).filter(Boolean);
+	}
+	return null;
 };
 
 // Instagram's own page can refuse an address that asks often. The converter's two services
@@ -475,15 +514,20 @@ const embeddedInstagramPost = (html: string): PostData | null => {
 // ("NOT_SET", 0, now): not used.
 const readInstagram: Reader = async (link, get) => {
 	const { pathname } = new URL(link.fixed);
+	const readOwn = async (): Promise<InstagramPost | null> => {
+		const code = pathname.split('/')[2];
+		const response = await get(`https://www.instagram.com/p/${code}/embed/captioned/`, ['www.instagram.com']);
+		const post = response && embeddedInstagramPost(await response.text());
+		return post?.hasUntoldVideo ? { ...post, media: await instagramVideos(code, get) ?? post.media } : post;
+	};
 	const readAlbum = async () => {
 		const page = await getPage(get, 'https://fxig.seria.moe' + pathname, ['fxig.seria.moe']).catch(() => null);
 		const items = attachmentsOf(await getJson(get, page?.record, ['fxig.seria.moe']));
 		// An album has a record. Without it, its page would silently show only one picture.
 		return items.length ? items : page && (!page.record || page.first('og:video')) ? pageMedia(page) : [];
 	};
-	const [own, details, album] = await gather<[PostData | null, Page | null, string[]]>([
-		get(`https://www.instagram.com/p/${pathname.split('/')[2]}/embed/captioned/`, ['www.instagram.com'])
-			.then(async response => response && embeddedInstagramPost(await response.text())),
+	const [own, details, album] = await gather<[InstagramPost | null, Page | null, string[]]>([
+		readOwn(),
 		getPage(get, 'https://eeinstagram.com' + pathname, ['eeinstagram.com']),
 		readAlbum(),
 	], ([ownPost, author, media]) => ownPost?.media.length ? media ? 0 : CONVERTER_WAIT_MS
@@ -492,11 +536,12 @@ const readInstagram: Reader = async (link, get) => {
 	const handle = own?.handle ?? named?.first('twitter:title');
 	const video = named?.first('og:video');
 	const isReel = /^\/(?:reels?|tv)\//.test(pathname);
-	// The converter's addresses are preferred because Instagram's own expire.
-	const media = album?.length && album.length >= (own?.media.length ?? 0) ? album : own?.media.length ? own.media
+	// The converter's addresses are preferred because Instagram's own expire. But for videos
+	// Instagram does not tell, they lead nowhere.
+	const media = !own?.hasUntoldVideo && album?.length && album.length >= (own?.media.length ?? 0) ? album : own?.media.length ? own.media
 		: isReel && video ? [new URL(video, 'https://eeinstagram.com').toString()] : [];
 	return media.length ? {
-		...own, ...handle ? { handle, authorUrl: profileUrl('instagram', handle) } : { author: 'Instagram' },
+		verified: own?.verified, avatar: own?.avatar, stats: own?.stats, ...handle ? { handle, authorUrl: profileUrl('instagram', handle) } : { author: 'Instagram' },
 		text: own?.text || named?.first('og:description'), media, createdAt: timeFromShortcode(lastSegment(link)),
 	} : null;
 };
@@ -520,18 +565,14 @@ const threadsContent = (post: any) => {
 };
 
 const threadsPagePost = (html: string, code: string): PostData | null => {
-	for (const [, json] of html.matchAll(/<script type="application\/json"[^>]*>(.*?)<\/script>/gs)) {
-		if (!json.includes('"text_post_app_info"') || !json.includes(code)) continue;
-		const post = find(JSON.parse(json), object => object.code === code && object.user?.username && object.text_post_app_info);
-		if (!post) continue;
-		const quoted = post.text_post_app_info.share_info?.quoted_post;
-		return {
-			...threadsContent(post), verified: post.user.is_verified === true,
-			quote: quoted?.user?.username ? { url: `https://www.threads.com/@${quoted.user.username}/post/${quoted.code}`, ...threadsContent(quoted) } : undefined,
-			stats: { replies: count(post.text_post_app_info.direct_reply_count), likes: count(post.like_count) },
-		};
-	}
-	return null;
+	const post = findInScripts(html, '"text_post_app_info"', object => object.code === code && object.user?.username && object.text_post_app_info);
+	if (!post) return null;
+	const quoted = post.text_post_app_info.share_info?.quoted_post;
+	return {
+		...threadsContent(post), verified: post.user.is_verified === true,
+		quote: quoted?.user?.username ? { url: `https://www.threads.com/@${quoted.user.username}/post/${quoted.code}`, ...threadsContent(quoted) } : undefined,
+		stats: { replies: count(post.text_post_app_info.direct_reply_count), likes: count(post.like_count) },
+	};
 };
 
 const convertedThreadsPost = (page: Page | null): PostData | null => {

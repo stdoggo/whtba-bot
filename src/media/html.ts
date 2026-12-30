@@ -30,6 +30,13 @@ export const literal = (text: string) => text.split(/(https?:\/\/[^\s)\]]+)/).ma
 	.replace(/[\\*_~`|[\]<>]/g, '\\$&')
 	.replace(/^(\s*)([#-])/gm, '$1\\$2')).join('');
 
+// The label of a link, from literal text: Discord shows the backslash of "\\_" there, so
+// it is only kept where the underscores would otherwise mean italics or underline.
+export const linkLabel = (text: string) => {
+	const plain = text.replace(/\\_/g, '_');
+	return /_.*_(?!\w)|__.*__/.test(plain) ? text : plain;
+};
+
 const attribute = (tag: string, name: string) => {
 	const value = new RegExp('\\s' + name + '\\s*=\\s*"([^"]*)"', 'i').exec(tag)?.[1];
 	return value === undefined ? undefined : decodeHtml(value);
@@ -52,7 +59,7 @@ export const htmlToMarkdown = (html: string): { text: string; media: string[] } 
 			}
 			const [, before, inner, after] = /^(\s*)(.*?)(\s*)$/s.exec(content)!;
 			// Discord does not turn a label into a link if it is an address itself.
-			const linked = !link ? inner : /^https?:\/\//.test(inner) ? link : '[' + inner + '](' + link + ')';
+			const linked = !link ? inner : /^https?:\/\//.test(inner) ? link : '[' + linkLabel(inner) + '](' + link + ')';
 			lines[lines.length - 1] += before + (bold ? '**' + linked + '**' : linked) + after;
 			continue;
 		}

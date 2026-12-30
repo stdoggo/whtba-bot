@@ -1,5 +1,5 @@
 import { MessageCreateOptions } from 'discord.js';
-import { literal } from './html';
+import { linkLabel, literal } from './html';
 import { CardIcon, icon } from './icons';
 import { Post, PostStats, QuotedPost } from './posts';
 import { SupportedSite } from './sites';
@@ -28,7 +28,7 @@ const shortenLines = (markdown: string, max: number) => {
 };
 
 const label = (name: string) => shorten(literal(name), MAX_NAME);
-const linked = (name: string, url: string | undefined) => url ? '[' + label(name) + '](' + url + ')' : label(name);
+const linked = (name: string, url: string | undefined) => url ? '[' + linkLabel(label(name)) + '](' + url + ')' : label(name);
 
 // ---------------------------------------------------------------------------
 // What differs between the sites

@@ -450,6 +450,58 @@ test('X: Community Notes are shown below the post, with their links', async () =
   }
 });
 
+test('X: GIFs are real GIFs, or stay videos if the converter fails', { timeout: 8000 }, async () => {
+  const link = mediaLinkFromUrl('https://x.com/u/status/1');
+  const gif = name => ({ type: 'gif', url: 'https://video.twimg.com/tweet_video/' + name + '.mp4' });
+  const tweet = { url: 'https://x.com/u/status/1', text: 'x', lang: 'tr', author: { name: 'U', screen_name: 'u' },
+    media: { all: [gif('Ab-_1'), { type: 'video', url: 'https://video.twimg.com/v.mp4' }] }, quote: { text: 'q', author: { name: 'Q', screen_name: 'q' }, media: { all: [gif('Q')] } } };
+  const read = async answer => {
+    const post = await fetchPost(link, async url => String(url).startsWith('https://gif.') ? answer() : String(url).includes('vxtwitter')
+      ? new Response('', { status: 404 }) : new Response(JSON.stringify({ tweet })));
+    return [...post.media, ...post.quote.media];
+  };
+  const videos = ['https://video.twimg.com/tweet_video/Ab-_1.mp4', 'https://video.twimg.com/v.mp4', 'https://video.twimg.com/tweet_video/Q.mp4'];
+  const [good, page, failing, silent] = await Promise.all([
+    read(() => new Response('GIF89a', { headers: { 'content-type': 'image/gif' } })), read(() => new Response('<html>', { headers: { 'content-type': 'text/html' } })),
+    read(() => new Response('', { status: 530 })), read(() => new Promise(() => {})),
+  ]);
+  assert.deepEqual(good, ['https://gif.fxtwitter.com/tweet_video/Ab-_1.gif', 'https://video.twimg.com/v.mp4', 'https://gif.fxtwitter.com/tweet_video/Q.gif']);
+  assert.deepEqual([page, failing, silent], [videos, videos, videos]);
+});
+
+test('Instagram: a video missing from the embed page is read from the post page', async () => {
+  const link = mediaLinkFromUrl('https://www.instagram.com/reel/DhXfiS-Kw4W/');
+  const page = post => '<script type="application/json">' + JSON.stringify({ a: [{ code: 'other', video_versions: [{ url: 'https://no' }] }, { b: { code: 'DhXfiS-Kw4W', ...post } }] }) + '</script>';
+  const read = async (media, answers) => {
+    const asked = [];
+    const post = await fetchPost(link, async url => {
+      const { hostname, pathname } = new URL(String(url));
+      if (hostname !== 'www.instagram.com') return hostname === 'fxig.seria.moe' ? new Response('<meta property="og:video" content="https://fxig.seria.moe/offload/x/0.mp4"/>') : new Response('', { status: 404 });
+      if (pathname.includes('/embed/')) return new Response(instagramEmbed(media));
+      asked.push(pathname);
+      return answers[asked.length - 1] ?? new Response('', { status: 404 });
+    });
+    return [post.media, asked, post.handle];
+  };
+  const cover = { is_video: true, display_url: 'https://cover' };
+  const video = { video_versions: [{ url: 'https://v.mp4' }], image_versions2: { candidates: [{ url: 'https://cover' }] } };
+  assert.deepEqual(await read(cover, [new Response(page(video))]), [['https://v.mp4'], ['/p/DhXfiS-Kw4W/'], '@kimmy.aikoo']);
+  const login = () => new Response('', { status: 302, headers: { location: 'https://login.example/' } });
+  assert.deepEqual((await read(cover, [login(), new Response(page(video))])).slice(0, 2), [['https://v.mp4'], ['/p/DhXfiS-Kw4W/', '/reel/DhXfiS-Kw4W/']]);
+  assert.deepEqual((await read(cover, [login(), login()]))[0], ['https://cover'], 'the cover is better than an address that leads nowhere');
+  const album = { edge_sidecar_to_children: { edges: [{ node: { is_video: false, display_url: 'https://1' } }, { node: cover }] } };
+  assert.deepEqual((await read(album, [new Response(page({ carousel_media: [{ image_versions2: { candidates: [{ url: 'https://1' }] } }, video] }))]))[0], ['https://1', 'https://v.mp4']);
+  assert.deepEqual((await read({ is_video: true, video_url: 'https://own.mp4', display_url: 'https://cover' }, []))[1], [], 'not asked without need');
+});
+
+test('underscores in linked names are shown without a backslash', () => {
+  const name = handle => texts(containers([post({ handle })]))[0];
+  assert.equal(name('@p1nkempress_'), '**A ([@p1nkempress_](https://x.com/u))**');
+  assert.equal(name('@a_b_c'), '**A ([@a_b_c](https://x.com/u))**');
+  assert.equal(name('@_a_'), '**A ([@\\_a\\_](https://x.com/u))**', 'would be italics');
+  assert.equal(name('@__a__b'), '**A ([@\\_\\_a\\_\\_b](https://x.com/u))**', 'would be underlined');
+});
+
 test('failures, foreign redirects and native-player sites give no card', async () => {
   assert.equal(await get('https://x.com/user/status/123', {}), null);
   assert.equal(await get('https://clips.twitch.tv/Gone', { 'https://fxtwitch.seria.moe/clip/Gone': { redirect: 'https://clips.twitch.tv/Gone' } }), null);
